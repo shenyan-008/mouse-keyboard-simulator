@@ -290,6 +290,10 @@ class AutomationEngine(
         """在无等待的动作边界检查暂停/停止状态。"""
         return self._wait_interruptible(0.0)
 
+    def _check_interrupt(self):
+        """兼容平台辅助模块的暂停/急停检查入口。"""
+        return self._checkpoint()
+
     def _sleep_interruptible(self, seconds):
         """后端统一使用的可中断等待入口。"""
         if self.execution_thread is None or threading.current_thread() is not self.execution_thread:
@@ -783,27 +787,31 @@ class AutomationEngine(
             if increment_config.get("enabled", False):
                 text = self._apply_text_increment(text, increment_config, loop_iteration)
 
-            use_win32_for_text = (any(ord(c) > 127 for c in text) and ("win32api" in self.available_libraries))
+            has_non_ascii = any(ord(c) > 127 for c in text)
+            use_win32_for_text = has_non_ascii and ("win32api" in self.available_libraries)
+            use_macos_for_text = (
+                sys.platform == "darwin"
+                and has_non_ascii
+                and not use_win32_for_text
+                and self.current_library != "win32api"
+            )
 
-            if sys.platform == "darwin":
+            if use_macos_for_text:
                 from core.platform_macos import execute_macos_text_action
-                fixed_or_callable = (
-                    (lambda: interval_seconds(text_interval, self.speed_factor))
-                    if isinstance(text_interval, RandomInterval)
-                    else (interval_seconds(text_interval, self.speed_factor) if interval_enabled(text_interval) else 0.0)
-                )
-                step_wait = (
-                    (lambda _d: self._sleep_interruptible(fixed_or_callable()))
-                    if callable(fixed_or_callable)
-                    else self._sleep_interruptible
-                )
+                if isinstance(text_interval, RandomInterval):
+                    mac_interval = lambda: interval_seconds(text_interval, self.speed_factor)
+                elif interval_enabled(text_interval):
+                    fixed_delay = interval_seconds(text_interval, self.speed_factor)
+                    mac_interval = (lambda d=fixed_delay: d)
+                else:
+                    mac_interval = 0.0
                 execute_macos_text_action(
                     text,
                     simulate_typing=simulate_typing,
                     auto_enter=auto_enter,
-                    text_interval=(0.01 if callable(fixed_or_callable) else fixed_or_callable),
+                    text_interval=mac_interval,
                     check_interrupt=self._check_interrupt,
-                    sleep_func=(step_wait if callable(fixed_or_callable) and simulate_typing else self._sleep_interruptible),
+                    sleep_func=self._sleep_interruptible,
                 )
             elif use_win32_for_text:
                 self._execute_win32_text_action(text, simulate_typing, auto_enter, text_interval)

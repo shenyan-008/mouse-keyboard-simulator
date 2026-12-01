@@ -1,6 +1,7 @@
 """快捷键规范化、校验和动作定义。"""
 
 from collections import OrderedDict
+import sys
 
 
 SHORTCUT_ACTIONS = OrderedDict((
@@ -51,8 +52,18 @@ APPLICATION_SHORTCUTS = {
     "CTRL+SHIFT+W", "CTRL+T", "CTRL+Z", "CTRL+Y", "CTRL+C", "CTRL+V",
     "CTRL+D", "CTRL+A", "DELETE", "ALT+F4", "ALT+F", "ALT+E", "ALT+C", "ALT+H",
 }
-SYSTEM_SHORTCUTS = {"ALT+TAB", "CTRL+ALT+DELETE", "META+L"}
+SYSTEM_SHORTCUTS = {"ALT+TAB", "CTRL+ALT+DELETE", "META+L", "META+V"}
 MODIFIERS = frozenset(_MODIFIER_ORDER)
+
+# macOS Carbon HIToolbox kVK_ANSI_* 虚拟键码映射（解决 Option 组合键产生 ß/å 等死键字符及 `` ` `` vk=50 误判）
+_MACOS_VK_TO_TOKEN = {
+    0x00: "A", 0x01: "S", 0x02: "D", 0x03: "F", 0x04: "H", 0x05: "G", 0x06: "Z", 0x07: "X",
+    0x08: "C", 0x09: "V", 0x0B: "B", 0x0C: "Q", 0x0D: "W", 0x0E: "E", 0x0F: "R", 0x10: "Y",
+    0x11: "T", 0x12: "1", 0x13: "2", 0x14: "3", 0x15: "4", 0x16: "6", 0x17: "5", 0x18: "=",
+    0x19: "9", 0x1A: "7", 0x1B: "-", 0x1C: "8", 0x1D: "0", 0x1E: "]", 0x1F: "O", 0x20: "U",
+    0x21: "[", 0x22: "I", 0x23: "P", 0x25: "L", 0x26: "J", 0x27: "'", 0x28: "K", 0x29: ";",
+    0x2A: "\\", 0x2B: ",", 0x2C: "/", 0x2D: "N", 0x2E: "M", 0x2F: ".", 0x32: "`",
+}
 
 
 def _canonical_token(value):
@@ -119,12 +130,42 @@ def shortcut_tokens(shortcut):
     return tuple(normalized.split("+"))
 
 
-def display_shortcut(shortcut):
-    """返回适合 Qt 标签和 QKeySequence 的显示文本。"""
+def _format_tokens(tokens):
     labels = {"CTRL": "Ctrl", "ALT": "Alt", "SHIFT": "Shift", "META": "Meta", "ESC": "Esc",
               "PAGEUP": "PgUp", "PAGEDOWN": "PgDown", "PRINTSCREEN": "Print",
               "CAPSLOCK": "CapsLock", "NUMLOCK": "NumLock", "SCROLLLOCK": "ScrollLock"}
-    return "+".join(labels.get(token, token) for token in shortcut_tokens(shortcut))
+    return "+".join(labels.get(token, token) for token in tokens)
+
+
+def _swap_ctrl_meta_tokens(tokens):
+    return [
+        "META" if token == "CTRL" else ("CTRL" if token == "META" else token)
+        for token in tokens
+    ]
+
+
+def display_shortcut(shortcut):
+    """返回适合 Qt 标签和 QKeySequence 的显示文本。"""
+    return _format_tokens(shortcut_tokens(shortcut))
+
+
+def qt_sequence_string(shortcut, cocoa_platform=False):
+    """返回传给 QKeySequence 的文本；macOS Cocoa 下对齐物理 Control(⌃) 与 Command(⌘)。"""
+    tokens = list(shortcut_tokens(shortcut))
+    if cocoa_platform:
+        tokens = _swap_ctrl_meta_tokens(tokens)
+    return _format_tokens(tokens)
+
+
+def from_qt_portable_shortcut(portable_text, cocoa_platform=False):
+    """将 QKeySequence(PortableText) 还原为物理修饰键一致的快捷键字符串。"""
+    if not cocoa_platform or not portable_text:
+        return portable_text
+    try:
+        tokens = _swap_ctrl_meta_tokens(shortcut_tokens(portable_text))
+        return _format_tokens(tokens)
+    except ValueError:
+        return portable_text
 
 
 def key_to_token(key):
@@ -132,12 +173,18 @@ def key_to_token(key):
     if hasattr(key, "name") and key.name:
         return normalize_key(key.name)
     vk = getattr(key, "vk", None)
-    if isinstance(vk, int) and (65 <= vk <= 90 or 48 <= vk <= 57):
+    if sys.platform != "darwin" and isinstance(vk, int) and (65 <= vk <= 90 or 48 <= vk <= 57):
         return chr(vk)
     if hasattr(key, "char") and key.char:
         if len(key.char) == 1 and 1 <= ord(key.char) <= 26:
             return chr(ord(key.char) + 64)
-        return normalize_key(key.char)
+        try:
+            return normalize_key(key.char)
+        except ValueError:
+            if sys.platform != "darwin":
+                raise
+    if sys.platform == "darwin" and isinstance(vk, int) and vk in _MACOS_VK_TO_TOKEN:
+        return _MACOS_VK_TO_TOKEN[vk]
     return normalize_key(str(key))
 
 

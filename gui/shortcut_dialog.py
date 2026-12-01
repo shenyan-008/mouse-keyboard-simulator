@@ -1,11 +1,21 @@
 """直接录入一个组合键；校验失败保留窗口和用户输入。"""
+import sys
 from PyQt5.QtCore import QEvent, Qt
-from PyQt5.QtGui import QKeySequence
+from PyQt5.QtGui import QGuiApplication, QKeySequence
 from PyQt5.QtWidgets import (
     QDialog, QDialogButtonBox, QFormLayout, QLabel, QKeySequenceEdit,
     QVBoxLayout, QPushButton,
 )
-from core.shortcut_manager import SHORTCUT_ACTIONS, display_shortcut
+from core.shortcut_manager import (
+    SHORTCUT_ACTIONS,
+    _MACOS_VK_TO_TOKEN,
+    from_qt_portable_shortcut,
+    qt_sequence_string,
+)
+
+
+def _is_cocoa_platform():
+    return sys.platform == "darwin" and QGuiApplication.platformName() == "cocoa"
 
 
 class SingleChordEdit(QKeySequenceEdit):
@@ -18,10 +28,15 @@ class SingleChordEdit(QKeySequenceEdit):
     def keyPressEvent(self, event):
         if event.isAutoRepeat():
             return
-        if event.key() not in (Qt.Key_Control, Qt.Key_Alt, Qt.Key_Shift, Qt.Key_Meta):
+        key_code = event.key()
+        if key_code not in (Qt.Key_Control, Qt.Key_Alt, Qt.Key_Shift, Qt.Key_Meta):
+            if sys.platform == "darwin" and key_code > 126 and key_code < 0x01000000:
+                mapped = _MACOS_VK_TO_TOKEN.get(int(event.nativeVirtualKey()))
+                if mapped and len(mapped) == 1:
+                    key_code = ord(mapped)
             modifiers = event.modifiers() & (
                 Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier)
-            self.setKeySequence(QKeySequence(int(modifiers) | event.key()))
+            self.setKeySequence(QKeySequence(int(modifiers) | key_code))
         event.accept()
 
     def keyReleaseEvent(self, event):
@@ -37,8 +52,9 @@ class ShortcutConfigDialog(QDialog):
         self.apply_callback = apply_callback
         layout = QVBoxLayout(self)
         form = QFormLayout()
+        cocoa = _is_cocoa_platform()
         for action, label in SHORTCUT_ACTIONS.items():
-            edit = SingleChordEdit(QKeySequence(display_shortcut(shortcuts[action])))
+            edit = SingleChordEdit(QKeySequence(qt_sequence_string(shortcuts[action], cocoa_platform=cocoa)))
             edit.setToolTip("点击后直接按下单键或 Ctrl / Alt / Shift 组合键")
             edit.setObjectName("shortcut_" + action)
             self.edits[action] = edit
@@ -65,5 +81,11 @@ class ShortcutConfigDialog(QDialog):
             self.accept()
 
     def get_shortcuts(self):
-        return {action: edit.keySequence().toString(QKeySequence.PortableText)
-                for action, edit in self.edits.items()}
+        cocoa = _is_cocoa_platform()
+        return {
+            action: from_qt_portable_shortcut(
+                edit.keySequence().toString(QKeySequence.PortableText),
+                cocoa_platform=cocoa,
+            )
+            for action, edit in self.edits.items()
+        }

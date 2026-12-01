@@ -113,7 +113,11 @@ def execute_macos_text_action(
                 kb.release(keyboard.Key.tab)
             else:
                 kb.type(ch)
-            if text_interval and text_interval > 0 and index < len(text) - 1:
+            if callable(text_interval):
+                delay = float(text_interval() or 0.0)
+                if delay > 0:
+                    sleeper(delay)
+            elif text_interval and text_interval > 0 and index < len(text) - 1:
                 sleeper(text_interval)
     else:
         set_clip(text)
@@ -168,6 +172,10 @@ def get_macos_foreground_window_origin(run_cmd=subprocess.run):
             timeout=3,
             check=False,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            "调用 osascript 读取前台窗口超时（请确认已在 系统设置 -> 隐私与安全性 -> 辅助功能 与 自动化(System Events) 中授权）"
+        ) from exc
     except Exception as exc:
         raise RuntimeError(f"调用 osascript 读取前台窗口失败: {exc}") from exc
 

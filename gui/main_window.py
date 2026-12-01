@@ -16,9 +16,9 @@ from gui.save_scheduler import SaveScheduler
 from core.automation_engine import AutomationEngine
 from core.config_manager import ConfigManager
 from core.global_hotkey_listener import GlobalHotkeyListener
-from core.shortcut_manager import DEFAULT_SHORTCUTS, display_shortcut, normalize_mapping, validate_shortcuts
+from core.shortcut_manager import DEFAULT_SHORTCUTS, display_shortcut, normalize_mapping, qt_sequence_string, validate_shortcuts
 from gui.theme_manager import theme_manager, safe_connect_theme, get_theme_manager
-from gui.shortcut_dialog import ShortcutConfigDialog
+from gui.shortcut_dialog import ShortcutConfigDialog, _is_cocoa_platform
 from core.version import APP_TITLE, APP_VERSION
 
 
@@ -122,7 +122,8 @@ class MainWindow(QMainWindow):
         step_layout.setSpacing(10)
 
         tab_widget = QTabWidget()
-        tab_widget.setDocumentMode(True)
+        if sys.platform != "darwin":
+            tab_widget.setDocumentMode(True)
         self.step_manager = StepManagerWidget(self.config_manager)
         tab_widget.addTab(self.step_manager, "步骤管理")
         self.step_manager.step_modified.connect(self.on_steps_changed)
@@ -204,6 +205,8 @@ class MainWindow(QMainWindow):
 
     def create_menu_bar(self):
         menubar = self.menuBar()
+        if sys.platform == "darwin":
+            menubar.setNativeMenuBar(False)
         file_menu = menubar.addMenu('文件(&F)')
         new_action = file_menu.addAction('新建(&N)')
         new_action.setShortcut('Ctrl+N')
@@ -266,10 +269,14 @@ class MainWindow(QMainWindow):
 
     def setup_global_shortcuts(self):
         self._local_shortcuts = {}
+        cocoa = _is_cocoa_platform()
         for action, attribute in (
                 ("start", "start_shortcut"), ("stop", "stop_shortcut"),
                 ("pause", "pause_shortcut"), ("emergency_stop", "escape_shortcut")):
-            shortcut = QShortcut(QKeySequence(display_shortcut(self.shortcut_mapping[action])), self)
+            shortcut = QShortcut(
+                QKeySequence(qt_sequence_string(self.shortcut_mapping[action], cocoa_platform=cocoa)),
+                self,
+            )
             shortcut.setContext(Qt.ApplicationShortcut)
             shortcut.setAutoRepeat(False)
             shortcut.activated.connect(lambda action=action: self.on_shortcut_triggered(action))
@@ -289,8 +296,9 @@ class MainWindow(QMainWindow):
         self._set_local_shortcuts_enabled(not self.global_hotkey_listener.check_health())
 
     def _set_shortcut_keys(self, mapping):
+        cocoa = _is_cocoa_platform()
         for action, shortcut in self._local_shortcuts.items():
-            shortcut.setKey(QKeySequence(display_shortcut(mapping[action])))
+            shortcut.setKey(QKeySequence(qt_sequence_string(mapping[action], cocoa_platform=cocoa)))
 
     def _execution_active(self):
         thread = getattr(self.automation_engine, "execution_thread", None)

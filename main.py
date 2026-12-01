@@ -53,6 +53,7 @@ def _run_smoke_test():
     print("SMOKE_CONFIG_MANAGER", ConfigManager().config_file)
     import core.engine_core  # noqa: F401
     import gui.main_window  # noqa: F401
+    print("SMOKE_BACKENDS", core.engine_core.AutomationEngine().get_available_libraries())
     print("SMOKE_IMPORTS_OK")
     return 0
 

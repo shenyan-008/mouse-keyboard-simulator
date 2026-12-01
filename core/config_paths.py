@@ -56,8 +56,12 @@ def config_root():
     root = project_root()
     if getattr(sys, "frozen", False) and sys.platform == "darwin":
         root_str = root.as_posix()
-        readonly_prefixes = ("/Applications", "/System", "/Volumes/", "/private/var/folders/")
-        if root_str.startswith(readonly_prefixes) or not os.access(str(root), os.W_OK):
+        readonly_prefixes = ("/Applications", "/System", "/Volumes/")
+        if (
+            root_str.startswith(readonly_prefixes)
+            or "/AppTranslocation/" in root_str
+            or not os.access(str(root), os.W_OK)
+        ):
             return Path.home() / "Library" / "Application Support" / "AutoSimulator" / APP_NAME / DATA_DIR_NAME
     return root / DATA_DIR_NAME
 

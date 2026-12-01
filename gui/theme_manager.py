@@ -2,8 +2,26 @@
 # -*- coding: utf-8 -*-
 """主题管理器 - 统一管理 GUI 视觉 token 与主题切换。"""
 
+import sys
+
 from PyQt5.QtCore import QObject, pyqtSignal
 from PyQt5.QtWidgets import QApplication
+
+_IS_DARWIN = sys.platform == "darwin"
+_UI_FONT_FAMILY = (
+    '"PingFang SC", ".AppleSystemUIFont", "Helvetica Neue", sans-serif'
+    if _IS_DARWIN
+    else '"Microsoft YaHei UI", "微软雅黑", "PingFang SC", ".AppleSystemUIFont", "Segoe UI", sans-serif'
+)
+_MONO_FONT_FAMILY = (
+    '"Menlo", "SF Mono", "PingFang SC", monospace'
+    if _IS_DARWIN
+    else '"Consolas", "Menlo", "Microsoft YaHei UI", "PingFang SC"'
+)
+_FONT_BASE = "12pt" if _IS_DARWIN else "9pt"
+_FONT_SMALL = "11pt" if _IS_DARWIN else "8.5pt"
+_FONT_CHECK = "13pt" if _IS_DARWIN else "10pt"
+_FONT_TITLE = "17pt" if _IS_DARWIN else "15pt"
 
 
 class ThemeManager(QObject):
@@ -49,8 +67,8 @@ class ThemeManager(QObject):
         stylesheet = f"""
             QMainWindow {{ background-color: {background}; color: {text}; }}
             QWidget {{
-                font-family: "Microsoft YaHei UI", "微软雅黑", "PingFang SC", ".AppleSystemUIFont", "Segoe UI", sans-serif;
-                font-size: 9pt;
+                font-family: {_UI_FONT_FAMILY};
+                font-size: {_FONT_BASE};
                 background-color: {background};
                 color: {text};
             }}
@@ -58,13 +76,13 @@ class ThemeManager(QObject):
             QFrame#SubtleCard, QWidget#SubtleCard {{ background-color: {surface}; border: 1px solid {border}; border-radius: 14px; }}
             QFrame#ToolbarCard, QWidget#ToolbarCard {{ background-color: {surface}; border: 1px solid {border}; border-radius: 14px; }}
             QGroupBox {{ font-weight: 600; border: 1px solid {border}; border-radius: 14px; margin-top: 18px; padding: 16px; background-color: {surface}; color: {text}; }}
-            QGroupBox::title {{ subcontrol-origin: margin; subcontrol-position: top left; left: 14px; top: 7px; padding: 0 8px; color: {text_muted}; background-color: {surface}; font-size: 9pt; font-weight: 600; }}
+            QGroupBox::title {{ subcontrol-origin: margin; subcontrol-position: top left; left: 14px; top: 7px; padding: 0 8px; color: {text_muted}; background-color: {surface}; font-size: {_FONT_BASE}; font-weight: 600; }}
             QLabel {{ color: {text}; background-color: transparent; }}
             QLabel[role="muted"] {{ color: {text_muted}; }}
-            QLabel[role="sectionTitle"] {{ font-size: 15pt; font-weight: 700; color: {text}; }}
-            QLabel[role="sectionMeta"] {{ color: {text_muted}; font-size: 9pt; }}
-            QLabel[role="metricValue"] {{ font-size: 15pt; font-weight: 700; color: {text}; }}
-            QLabel[role="metricLabel"] {{ color: {text_muted}; font-size: 8.5pt; }}
+            QLabel[role="sectionTitle"] {{ font-size: {_FONT_TITLE}; font-weight: 700; color: {text}; }}
+            QLabel[role="sectionMeta"] {{ color: {text_muted}; font-size: {_FONT_BASE}; }}
+            QLabel[role="metricValue"] {{ font-size: {_FONT_TITLE}; font-weight: 700; color: {text}; }}
+            QLabel[role="metricLabel"] {{ color: {text_muted}; font-size: {_FONT_SMALL}; }}
             QLabel[role="statusPill"] {{ background-color: {accent_soft}; color: {accent}; border: 1px solid {accent_soft}; border-radius: 10px; padding: 4px 10px; font-weight: 600; }}
             QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QTextEdit, QPlainTextEdit {{ background-color: {surface_alt}; border: 1px solid {border}; border-radius: 10px; padding: 8px 10px; color: {text}; selection-background-color: {selection}; selection-color: #ffffff; }}
             QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover, QTextEdit:hover, QPlainTextEdit:hover {{ border-color: {border_strong}; }}
@@ -190,11 +208,11 @@ class ThemeManager(QObject):
         background = self._mix_color(colors["surface_alt"], accent, 0.12)
         border = self._mix_color(colors["border"], accent, 0.45)
         padding = "10px 12px" if compact else "12px 14px"
-        font_family = '"Consolas", "Menlo", "Microsoft YaHei UI", "PingFang SC"' if monospace else '"Microsoft YaHei UI", "微软雅黑", "PingFang SC", ".AppleSystemUIFont", "Segoe UI", sans-serif'
+        font_family = _MONO_FONT_FAMILY if monospace else _UI_FONT_FAMILY
         return (
             f"QLabel {{ background-color: {background}; border: 1px solid {border}; "
             f"border-left: 4px solid {accent}; border-radius: 10px; padding: {padding}; "
-            f"color: {colors['text']}; font-size: 9pt; font-family: {font_family}; line-height: 1.45; }}"
+            f"color: {colors['text']}; font-size: {_FONT_BASE}; font-family: {font_family}; line-height: 1.45; }}"
         )
 
     def build_status_label_style(self, kind="info"):
@@ -209,9 +227,9 @@ class ThemeManager(QObject):
     def build_inline_note_style(self, kind="muted", monospace=False):
         colors = self.get_current_theme()["colors"]
         accent = self.get_semantic_color(kind)
-        font_family = '"Consolas", "Menlo", "Microsoft YaHei UI", "PingFang SC"' if monospace else '"Microsoft YaHei UI", "微软雅黑", "PingFang SC", ".AppleSystemUIFont", "Segoe UI", sans-serif'
+        font_family = _MONO_FONT_FAMILY if monospace else _UI_FONT_FAMILY
         return (
-            f"QLabel {{ color: {accent}; padding: 4px 2px; font-size: 9pt; "
+            f"QLabel {{ color: {accent}; padding: 4px 2px; font-size: {_FONT_BASE}; "
             f"font-weight: 600; font-family: {font_family}; background-color: transparent; }}"
         )
 
@@ -220,7 +238,7 @@ class ThemeManager(QObject):
         background = self._mix_color(colors["surface_alt"], colors["accent"], 0.10)
         border = self._mix_color(colors["border"], colors["accent"], 0.30)
         return (
-            f"QCheckBox {{ color: {colors['text']}; font-size: 10pt; font-weight: 700; spacing: 8px; "
+            f"QCheckBox {{ color: {colors['text']}; font-size: {_FONT_CHECK}; font-weight: 700; spacing: 8px; "
             f"padding: 10px 12px; background-color: {background}; border: 1px solid {border}; "
             f"border-radius: 10px; }}"
         )

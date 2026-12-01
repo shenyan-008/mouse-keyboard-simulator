@@ -67,12 +67,25 @@ def test_pause_blocks_then_resume_completes(engine):
 
 
 def test_start_rejected_while_previous_thread_is_alive(engine):
+    teardown_gate = threading.Event()
+    in_teardown = threading.Event()
+    orig_release = engine._release_held_mouse_buttons
+
+    def slow_release():
+        in_teardown.set()
+        teardown_gate.wait(timeout=1.0)
+        orig_release()
+
+    engine._release_held_mouse_buttons = slow_release
     engine.set_steps([{"type": "delay", "duration": 0.5}])
     assert engine.start_execution() is True
     assert wait_until(lambda: engine.is_running)
     assert engine.start_execution() is False
     assert engine.stop_execution() is True
+    assert in_teardown.wait(timeout=1.0)
+    assert engine.execution_thread.is_alive() is True
     assert engine.start_execution() is False
+    teardown_gate.set()
     join_engine(engine)
 
 

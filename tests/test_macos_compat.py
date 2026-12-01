@@ -70,9 +70,20 @@ def test_macos_app_bundle_config_paths_portable_vs_applications(tmp_path, monkey
     assert config_paths.project_root() == portable_dir.resolve()
     assert config_paths.config_root() == portable_dir.resolve() / "data"
 
-    # 2. 位于只读目录或无写权限时 -> 自动回退到 ~/Library/Application Support/...
+    # 2. Gatekeeper AppTranslocation 随机挂载目录 -> 自动回退到 ~/Library/Application Support/...
     fake_home = tmp_path / "FakeHome"
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    translocated_exe = (
+        tmp_path / "AppTranslocation" / "UUID-1234" / "d"
+        / "自动模拟鼠标键盘程序.app" / "Contents" / "MacOS" / "自动模拟鼠标键盘程序"
+    )
+    translocated_exe.parent.mkdir(parents=True)
+    translocated_exe.write_bytes(b"")
+    monkeypatch.setattr("sys.executable", str(translocated_exe))
+    assert "Library/Application Support/AutoSimulator" in config_paths.config_root().as_posix()
+
+    # 3. 位于只读目录或无写权限时 -> 自动回退到 ~/Library/Application Support/...
+    monkeypatch.setattr("sys.executable", str(fake_exe))
     with patch("os.access", return_value=False):
         fallback_root = config_paths.config_root()
     assert "Library/Application Support/AutoSimulator" in fallback_root.as_posix()
@@ -169,3 +180,107 @@ def test_build_mac_plist_patch_and_iconset_generation(tmp_path):
         )
         assert out == repo_ico
         assert (tmp_path / "app_icon.iconset" / "icon_512x512@2x.png").is_file()
+
+
+def test_engine_macos_unicode_vs_ascii_text_and_interrupt(monkeypatch):
+    from core.engine_core import AutomationEngine, _ExecutionCancelled
+
+    monkeypatch.setattr("sys.platform", "darwin")
+    with patch.object(AutomationEngine, "_detect_libraries", return_value=["pyautogui"]):
+        engine = AutomationEngine()
+
+    # 1. 纯 ASCII 文本直接走当前后端，不污染 macOS 系统剪贴板
+    pyauto_writes = []
+    fake_pyauto = SimpleNamespace(
+        write=lambda txt, **kw: pyauto_writes.append((txt, kw)),
+        press=lambda key, **kw: pyauto_writes.append(("PRESS:" + key, kw)),
+    )
+    with patch.dict("sys.modules", {"pyautogui": fake_pyauto}), \
+            patch("core.platform_macos.set_macos_clipboard_text") as clip_spy:
+        engine._execute_text_action({"type": "text", "text": "Hello 123", "simulate_typing": False}, 0)
+    clip_spy.assert_not_called()
+    assert pyauto_writes == [("Hello 123", {})]
+
+    # 2. 含中文/Unicode 文本走 macOS 原生辅助器，支持随机间隔且 auto_enter 不额外消耗随机数
+    fake_controller = MagicMock()
+    fake_key = SimpleNamespace(cmd="CMD", ctrl="CTRL", enter="ENTER", tab="TAB")
+    fake_kb_mod = SimpleNamespace(Controller=lambda: fake_controller, Key=fake_key)
+    sleeps = []
+    engine._sleep_interruptible = sleeps.append
+
+    with patch.dict("sys.modules", {"pynput": SimpleNamespace(keyboard=fake_kb_mod), "pynput.keyboard": fake_kb_mod}), \
+            patch("core.input_interval.random.uniform", side_effect=[0.25, 0.45]) as draw:
+        engine._execute_text_action(
+            {
+                "type": "text",
+                "text": "中A",
+                "simulate_typing": True,
+                "auto_enter": True,
+                "text_interval_mode": "random",
+                "text_interval_min": 0.2,
+                "text_interval_max": 0.5,
+            },
+            0,
+        )
+    assert draw.call_count == 2
+    assert sleeps == [0.25, 0.45, 0.05]
+
+    # 3. 急停信号可通过 _check_interrupt 立即中止 macOS 文本输入
+    engine._cancel_event.set()
+    with patch.dict("sys.modules", {"pynput": SimpleNamespace(keyboard=fake_kb_mod), "pynput.keyboard": fake_kb_mod}):
+        with pytest.raises(_ExecutionCancelled):
+            engine._execute_text_action({"type": "text", "text": "中文中止", "simulate_typing": True}, 0)
+
+
+def test_macos_key_to_token_vk_and_cocoa_modifier_swap(monkeypatch):
+    from core.shortcut_manager import (
+        from_qt_portable_shortcut,
+        key_to_token,
+        qt_sequence_string,
+        validate_shortcuts,
+    )
+
+    monkeypatch.setattr("sys.platform", "darwin")
+    # 反引号在 macOS Carbon 下 vk=50，绝不可按 Windows ASCII 误判为 '2'
+    assert key_to_token(SimpleNamespace(name=None, vk=0x32, char="`")) == "`"
+    # Option+S 在 macOS 下产生 'ß'，应通过 Carbon vk=0x01 还原为 'S'
+    assert key_to_token(SimpleNamespace(name=None, vk=0x01, char="ß")) == "S"
+    # Ctrl+A 控制字符 '\x01' 仍正常还原为 'A'
+    assert key_to_token(SimpleNamespace(name=None, vk=0x00, char="\x01")) == "A"
+
+    # Cocoa 平台下物理 Control(⌃) 与 Command(⌘) 双向互转一致，离屏/Windows 下保持原样
+    assert qt_sequence_string("CTRL+F8", cocoa_platform=True) == "Meta+F8"
+    assert qt_sequence_string("META+F8", cocoa_platform=True) == "Ctrl+F8"
+    assert from_qt_portable_shortcut("Meta+F8", cocoa_platform=True) == "Ctrl+F8"
+    assert from_qt_portable_shortcut("Ctrl+F8", cocoa_platform=True) == "Meta+F8"
+    assert qt_sequence_string("CTRL+F8", cocoa_platform=False) == "Ctrl+F8"
+    assert from_qt_portable_shortcut("Ctrl+F8", cocoa_platform=False) == "Ctrl+F8"
+
+    # Command+V (META+V) 作为 macOS 剪贴板粘贴键受系统保留保护
+    _, conflicts = validate_shortcuts({"start": "Cmd+V", "stop": "F6", "pause": "F7", "emergency_stop": "ESC"})
+    assert any(c["kind"] == "application" and c["shortcut"] == "META+V" for c in conflicts)
+
+
+def test_macos_in_window_menubar_and_dark_theme_button_refresh(tmp_path, monkeypatch):
+    from PyQt5.QtWidgets import QApplication
+    from core.global_hotkey_listener import GlobalHotkeyListener
+    from gui.main_window import MainWindow
+    from gui.theme_manager import get_theme_manager
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr("sys.platform", "darwin")
+    cm = ConfigManager(str(tmp_path / "cfg.json"), str(tmp_path / "lists"))
+    with patch.object(GlobalHotkeyListener, "start_listening", return_value=False):
+        win = MainWindow(config_manager=cm)
+    try:
+        assert win.menuBar().isNativeMenuBar() is False
+        tm = get_theme_manager()
+        tm.switch_theme("light")
+        assert tm.get_color("surface_alt") in win.control_panel.stop_btn.styleSheet()
+        tm.switch_theme("dark")
+        assert tm.get_color("surface_alt") in win.control_panel.stop_btn.styleSheet()
+        tm.switch_theme("light")
+    finally:
+        win.close()
+        win.deleteLater()
+        app.processEvents()
