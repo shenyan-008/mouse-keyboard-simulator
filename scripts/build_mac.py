@@ -115,6 +115,15 @@ def main(argv=None):
     ico_path = PROJECT / "app_icon.ico"
     icon_arg = generate_icns_from_ico(ico_path, work) if ico_path.is_file() else None
 
+    rthook_path = work / "pyi_rth_macos_env.py"
+    rthook_path.write_text(
+        "import os\n"
+        "os.environ.setdefault('OPENSSL_CONF', '/dev/null')\n"
+        "os.environ.setdefault('OPENSSL_MODULES', '/dev/null')\n"
+        "os.environ.setdefault('TERMINFO', '/usr/share/terminfo')\n",
+        encoding="utf-8",
+    )
+
     pyi_dist = work / "pyinstaller_dist"
     cmd = [
         sys.executable,
@@ -126,6 +135,14 @@ def main(argv=None):
         APP_TITLE,
         "--osx-bundle-identifier",
         BUNDLE_ID,
+        "--runtime-hook",
+        str(rthook_path),
+        "--exclude-module",
+        "tkinter",
+        "--exclude-module",
+        "_tkinter",
+        "--exclude-module",
+        "mouseinfo",
         "--add-data",
         f"{ico_path}{os.pathsep}.",
         "--hidden-import",

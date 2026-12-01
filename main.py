@@ -7,6 +7,11 @@
 import sys
 import os
 import subprocess
+
+if sys.platform == "darwin" and getattr(sys, "frozen", False):
+    os.environ.setdefault("OPENSSL_CONF", "/dev/null")
+    os.environ.setdefault("OPENSSL_MODULES", "/dev/null")
+    os.environ.setdefault("TERMINFO", "/usr/share/terminfo")
 from PyQt5.QtWidgets import QApplication
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QFont
