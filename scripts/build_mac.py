@@ -115,6 +115,7 @@ def main(argv=None):
     ico_path = PROJECT / "app_icon.ico"
     icon_arg = generate_icns_from_ico(ico_path, work) if ico_path.is_file() else None
 
+    pyi_dist = work / "pyinstaller_dist"
     cmd = [
         sys.executable,
         "-m",
@@ -138,7 +139,7 @@ def main(argv=None):
         "--hidden-import",
         "pyautogui._pyautogui_osx",
         "--distpath",
-        str(outdir),
+        str(pyi_dist),
         "--workpath",
         str(work),
         "--specpath",
@@ -150,9 +151,11 @@ def main(argv=None):
 
     print("BUILD_MAC_VERSION", APP_VERSION, "ARCH", arch)
     subprocess.run(cmd, cwd=str(PROJECT), check=True)
-    if not app_bundle.is_dir():
-        print("APP BUNDLE MISSING:", app_bundle)
+    built_app = pyi_dist / f"{APP_TITLE}.app"
+    if not built_app.is_dir():
+        print("APP BUNDLE MISSING:", built_app)
         return 1
+    subprocess.run(["ditto", str(built_app), str(app_bundle)], check=True)
 
     patch_app_info_plist(app_bundle / "Contents" / "Info.plist", APP_VERSION)
 

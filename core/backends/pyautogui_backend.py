@@ -5,8 +5,98 @@ import time
 from core.input_interval import RandomInterval, interval_enabled, interval_seconds
 
 
-def _pyautogui_meta_key():
-    return "command" if sys.platform == "darwin" else "winleft"
+def _pyautogui_meta_key(right=False):
+    if sys.platform == "darwin":
+        return "command"
+    return "winright" if right else "winleft"
+
+
+def _pyautogui_right_alt_key():
+    return "optionright" if sys.platform == "darwin" else "altright"
+
+
+def _is_real_darwin_pyautogui(pyautogui_mod):
+    return sys.platform == "darwin" and hasattr(pyautogui_mod, "_pyautogui_osx")
+
+
+def _darwin_quartz_multiclick(x, y, button, count):
+    """修复 PyAutoGUI 0.9.54 在 macOS 下未设置 kCGMouseEventClickState 导致双击被识别为两次单击的缺陷。"""
+    import Quartz
+
+    btn_map = {
+        "left": (Quartz.kCGMouseButtonLeft, Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp),
+        "right": (Quartz.kCGMouseButtonRight, Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp),
+        "middle": (Quartz.kCGMouseButtonCenter, Quartz.kCGEventOtherMouseDown, Quartz.kCGEventOtherMouseUp),
+    }
+    q_btn, down_type, up_type = btn_map[button]
+    move_ev = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (x, y), 0)
+    Quartz.CGEventPost(Quartz.kCGHIDEventTap, move_ev)
+    for click_state in range(1, max(1, int(count)) + 1):
+        down_ev = Quartz.CGEventCreateMouseEvent(None, down_type, (x, y), q_btn)
+        Quartz.CGEventSetIntegerValueField(down_ev, Quartz.kCGMouseEventClickState, click_state)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, down_ev)
+        up_ev = Quartz.CGEventCreateMouseEvent(None, up_type, (x, y), q_btn)
+        Quartz.CGEventSetIntegerValueField(up_ev, Quartz.kCGMouseEventClickState, click_state)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, up_ev)
+
+
+def _darwin_quartz_hscroll(clicks, x, y):
+    """修复 PyAutoGUI 0.9.54 _pyautogui_osx._hscroll 对负数求余符号错误 (-1 * clicks % 10 > 0) 导致向左滚变成向右滚的缺陷。"""
+    import Quartz
+
+    move_ev = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (x, y), 0)
+    Quartz.CGEventPost(Quartz.kCGHIDEventTap, move_ev)
+    clicks = int(clicks)
+    if clicks == 0:
+        return
+    step_delta = 10 if clicks > 0 else -10
+    for _ in range(abs(clicks) // 10):
+        ev = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 2, 0, step_delta)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+    rem = abs(clicks) % 10
+    if rem:
+        rem_delta = rem if clicks > 0 else -rem
+        ev = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 2, 0, rem_delta)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+
+
+def _darwin_quartz_drag(start_pos, target_pos, duration=0.0, sleep_func=time.sleep):
+    """macOS 原生左键拖拽：避免 pyautogui.dragTo 默认 button='primary' 断言崩溃，且急停时必释放左键。"""
+    import Quartz
+
+    sx, sy = int(start_pos[0]), int(start_pos[1])
+    tx, ty = int(target_pos[0]), int(target_pos[1])
+    last_x, last_y = sx, sy
+    down_ev = Quartz.CGEventCreateMouseEvent(
+        None, Quartz.kCGEventLeftMouseDown, (sx, sy), Quartz.kCGMouseButtonLeft
+    )
+    Quartz.CGEventSetIntegerValueField(down_ev, Quartz.kCGMouseEventClickState, 1)
+    Quartz.CGEventPost(Quartz.kCGHIDEventTap, down_ev)
+    try:
+        if duration and duration > 0:
+            steps_count = max(1, min(60, int(duration / 0.015) or 1))
+            interval = duration / steps_count
+            for idx in range(1, steps_count + 1):
+                ratio = idx / steps_count
+                last_x = int(round(sx + (tx - sx) * ratio))
+                last_y = int(round(sy + (ty - sy) * ratio))
+                drag_ev = Quartz.CGEventCreateMouseEvent(
+                    None, Quartz.kCGEventLeftMouseDragged, (last_x, last_y), Quartz.kCGMouseButtonLeft
+                )
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, drag_ev)
+                sleep_func(interval)
+        else:
+            last_x, last_y = tx, ty
+            drag_ev = Quartz.CGEventCreateMouseEvent(
+                None, Quartz.kCGEventLeftMouseDragged, (tx, ty), Quartz.kCGMouseButtonLeft
+            )
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, drag_ev)
+    finally:
+        up_ev = Quartz.CGEventCreateMouseEvent(
+            None, Quartz.kCGEventLeftMouseUp, (last_x, last_y), Quartz.kCGMouseButtonLeft
+        )
+        Quartz.CGEventSetIntegerValueField(up_ev, Quartz.kCGMouseEventClickState, 1)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, up_ev)
 
 
 class PyAutoGUIBackendMixin:
@@ -24,10 +114,11 @@ class PyAutoGUIBackendMixin:
 
         key_mapping = {
             'ctrl': 'ctrl', 'control': 'ctrl', 'lctrl': 'ctrlleft', 'rctrl': 'ctrlright',
-            'alt': 'alt', 'lalt': 'altleft', 'ralt': 'altright',
+            'alt': 'alt', 'lalt': 'altleft', 'ralt': _pyautogui_right_alt_key(),
             'shift': 'shift', 'lshift': 'shiftleft', 'rshift': 'shiftright',
-            'win': 'winleft', 'windows': 'winleft', 'winleft': 'winleft', 'winright': 'winright',
-            'lwin': 'winleft', 'rwin': 'winright',
+            'win': _pyautogui_meta_key(), 'windows': _pyautogui_meta_key(),
+            'winleft': _pyautogui_meta_key(), 'winright': _pyautogui_meta_key(right=True),
+            'lwin': _pyautogui_meta_key(), 'rwin': _pyautogui_meta_key(right=True),
             'cmd': _pyautogui_meta_key(), 'command': _pyautogui_meta_key(), 'meta': _pyautogui_meta_key(), 'menu': 'apps', 'apps': 'apps', 'tab': 'tab',
             'enter': 'enter', 'return': 'enter', 'space': 'space',
             'backspace': 'backspace', 'delete': 'delete', 'del': 'delete',
@@ -114,10 +205,11 @@ class PyAutoGUIBackendMixin:
 
         key_mapping = {
             'ctrl': 'ctrl', 'control': 'ctrl', 'lctrl': 'ctrlleft', 'rctrl': 'ctrlright',
-            'alt': 'alt', 'lalt': 'altleft', 'ralt': 'altright',
+            'alt': 'alt', 'lalt': 'altleft', 'ralt': _pyautogui_right_alt_key(),
             'shift': 'shift', 'lshift': 'shiftleft', 'rshift': 'shiftright',
-            'win': 'winleft', 'windows': 'winleft', 'winleft': 'winleft', 'winright': 'winright',
-            'lwin': 'winleft', 'rwin': 'winright',
+            'win': _pyautogui_meta_key(), 'windows': _pyautogui_meta_key(),
+            'winleft': _pyautogui_meta_key(), 'winright': _pyautogui_meta_key(right=True),
+            'lwin': _pyautogui_meta_key(), 'rwin': _pyautogui_meta_key(right=True),
             'cmd': _pyautogui_meta_key(), 'command': _pyautogui_meta_key(), 'meta': _pyautogui_meta_key(), 'menu': 'apps', 'apps': 'apps', 'tab': 'tab',
             'enter': 'enter', 'return': 'enter', 'space': 'space',
             'backspace': 'backspace', 'delete': 'delete', 'del': 'delete',
@@ -233,18 +325,38 @@ class PyAutoGUIBackendMixin:
         smooth_move = bool(step.get("smooth_move", False))
         move_speed = max(0.0, float(step.get("move_speed", 0.0) or 0.0))
 
+        real_darwin = _is_real_darwin_pyautogui(pyautogui)
+
         if action == "左键单击":
-            pyautogui.click(x, y, clicks=click_count, button='left')
+            if real_darwin and click_count >= 2:
+                _darwin_quartz_multiclick(x, y, 'left', click_count)
+            else:
+                pyautogui.click(x, y, clicks=click_count, button='left')
         elif action == "右键单击":
-            pyautogui.click(x, y, clicks=click_count, button='right')
+            if real_darwin and click_count >= 2:
+                _darwin_quartz_multiclick(x, y, 'right', click_count)
+            else:
+                pyautogui.click(x, y, clicks=click_count, button='right')
         elif action == "中键单击":
-            pyautogui.click(x, y, clicks=click_count, button='middle')
+            if real_darwin and click_count >= 2:
+                _darwin_quartz_multiclick(x, y, 'middle', click_count)
+            else:
+                pyautogui.click(x, y, clicks=click_count, button='middle')
         elif action == "左键双击":
-            pyautogui.doubleClick(x, y)
+            if real_darwin:
+                _darwin_quartz_multiclick(x, y, 'left', 2)
+            else:
+                pyautogui.doubleClick(x, y)
         elif action == "右键双击":
-            pyautogui.doubleClick(x, y, button='right')
+            if real_darwin:
+                _darwin_quartz_multiclick(x, y, 'right', 2)
+            else:
+                pyautogui.doubleClick(x, y, button='right')
         elif action == "中键双击":
-            pyautogui.doubleClick(x, y, button='middle')
+            if real_darwin:
+                _darwin_quartz_multiclick(x, y, 'middle', 2)
+            else:
+                pyautogui.doubleClick(x, y, button='middle')
         elif action == "左键按下":
             pyautogui.mouseDown(x, y, button='left')
         elif action == "左键释放":
@@ -269,20 +381,35 @@ class PyAutoGUIBackendMixin:
             else:
                 pyautogui.moveTo(target_x, target_y)
         elif action in ("拖拽到", "拖拽操作"):
-            if relative_move:
+            if relative_move or real_darwin:
                 current_x, current_y = pyautogui.position()
+            if relative_move:
                 target_x, target_y = current_x + x, current_y + y
             else:
                 target_x, target_y = x, y
-            pyautogui.dragTo(target_x, target_y, duration=move_speed if smooth_move else 0)
+            if real_darwin:
+                _darwin_quartz_drag(
+                    (current_x, current_y),
+                    (target_x, target_y),
+                    duration=(move_speed if smooth_move else 0.0),
+                    sleep_func=self._sleep_interruptible,
+                )
+            else:
+                pyautogui.dragTo(target_x, target_y, duration=move_speed if smooth_move else 0)
         elif action == "滚轮向上":
             pyautogui.scroll(scroll_distance, x, y)
         elif action == "滚轮向下":
             pyautogui.scroll(-scroll_distance, x, y)
         elif action == "滚轮向左":
-            pyautogui.hscroll(-scroll_distance, x, y)
+            if real_darwin:
+                _darwin_quartz_hscroll(-scroll_distance, x, y)
+            else:
+                pyautogui.hscroll(-scroll_distance, x, y)
         elif action == "滚轮向右":
-            pyautogui.hscroll(scroll_distance, x, y)
+            if real_darwin:
+                _darwin_quartz_hscroll(scroll_distance, x, y)
+            else:
+                pyautogui.hscroll(scroll_distance, x, y)
         else:
             raise ValueError(f"PyAutoGUI 后端不支持的鼠标操作: {action}")
 
@@ -300,16 +427,16 @@ class PyAutoGUIBackendMixin:
             'rctrl': 'ctrlright',
             'alt': 'alt',
             'lalt': 'altleft',
-            'ralt': 'altright',
+            'ralt': _pyautogui_right_alt_key(),
             'shift': 'shift',
             'lshift': 'shiftleft',
             'rshift': 'shiftright',
-            'win': 'winleft',
-            'windows': 'winleft',
-            'winleft': 'winleft',
-            'winright': 'winright',
-            'lwin': 'winleft',
-            'rwin': 'winright',
+            'win': _pyautogui_meta_key(),
+            'windows': _pyautogui_meta_key(),
+            'winleft': _pyautogui_meta_key(),
+            'winright': _pyautogui_meta_key(right=True),
+            'lwin': _pyautogui_meta_key(),
+            'rwin': _pyautogui_meta_key(right=True),
             'cmd': _pyautogui_meta_key(),
             'command': _pyautogui_meta_key(),
             'meta': _pyautogui_meta_key(),

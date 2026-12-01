@@ -284,3 +284,91 @@ def test_macos_in_window_menubar_and_dark_theme_button_refresh(tmp_path, monkeyp
         win.close()
         win.deleteLater()
         app.processEvents()
+
+
+def test_darwin_pyautogui_quartz_doubleclick_hscroll_drag_and_keys(monkeypatch):
+    from core.engine_core import AutomationEngine, _ExecutionCancelled
+
+    monkeypatch.setattr("sys.platform", "darwin")
+    with patch.object(AutomationEngine, "_detect_libraries", return_value=["pyautogui"]):
+        engine = AutomationEngine()
+    engine.set_current_library("pyautogui")
+
+    posted = []
+
+    def make_mouse_ev(_src, ev_type, pos, btn):
+        return {"kind": "mouse", "type": ev_type, "pos": pos, "btn": btn, "click_state": 0}
+
+    def set_int_field(ev, field, val):
+        if field == "CLICK_STATE":
+            ev["click_state"] = val
+
+    def make_scroll_ev(_src, _unit, wheel_count, dy, dx=0):
+        return {"kind": "scroll", "wheels": wheel_count, "dy": dy, "dx": dx}
+
+    fake_quartz = SimpleNamespace(
+        kCGHIDEventTap="HID",
+        kCGMouseButtonLeft="BTN_L",
+        kCGMouseButtonRight="BTN_R",
+        kCGMouseButtonCenter="BTN_M",
+        kCGEventMouseMoved="MOVE",
+        kCGEventLeftMouseDown="L_DOWN",
+        kCGEventLeftMouseUp="L_UP",
+        kCGEventLeftMouseDragged="L_DRAG",
+        kCGEventRightMouseDown="R_DOWN",
+        kCGEventRightMouseUp="R_UP",
+        kCGEventOtherMouseDown="M_DOWN",
+        kCGEventOtherMouseUp="M_UP",
+        kCGMouseEventClickState="CLICK_STATE",
+        kCGScrollEventUnitLine="LINE",
+        CGEventCreateMouseEvent=make_mouse_ev,
+        CGEventSetIntegerValueField=set_int_field,
+        CGEventCreateScrollWheelEvent=make_scroll_ev,
+        CGEventPost=lambda _tap, ev: posted.append(ev),
+    )
+    key_events = []
+    fake_real_pyauto = SimpleNamespace(
+        _pyautogui_osx=object(),
+        position=lambda: (100, 120),
+        keyDown=lambda k: key_events.append(("down", k)),
+        keyUp=lambda k: key_events.append(("up", k)),
+        press=lambda k, **kw: key_events.append(("press", k)),
+    )
+
+    with patch.dict("sys.modules", {"Quartz": fake_quartz, "pyautogui": fake_real_pyauto}):
+        # 1. 双击必须设置 click_state 1 -> 2
+        posted.clear()
+        engine._execute_mouse_action({"type": "mouse", "action": "左键双击", "x": 300, "y": 200}, 0)
+        states = [(e["type"], e["click_state"], e["pos"]) for e in posted if e["type"] != "MOVE"]
+        assert states == [
+            ("L_DOWN", 1, (300, 200)),
+            ("L_UP", 1, (300, 200)),
+            ("L_DOWN", 2, (300, 200)),
+            ("L_UP", 2, (300, 200)),
+        ]
+
+        # 2. 横向滚轮向左必须产生负数 dx（不能因负数取模变成正数）
+        posted.clear()
+        engine._execute_mouse_action({"type": "mouse", "action": "滚轮向左", "x": 300, "y": 200, "scroll_distance": 15}, 0)
+        dxs = [e["dx"] for e in posted if e["kind"] == "scroll"]
+        assert dxs == [-10, -5]
+
+        # 3. 平滑拖拽中途被急停取消时必须兜底发送 L_UP 释放左键
+        posted.clear()
+        engine._sleep_interruptible = lambda _s: (_ for _ in ()).throw(_ExecutionCancelled())
+        with pytest.raises(_ExecutionCancelled):
+            engine._execute_mouse_action(
+                {"type": "mouse", "action": "拖拽操作", "x": 400, "y": 500, "smooth_move": True, "move_speed": 0.2},
+                0,
+            )
+        assert posted[0]["type"] == "L_DOWN"
+        assert posted[-1]["type"] == "L_UP"
+
+        # 4. Windows 导入的 win / ralt 在 macOS PyAutoGUI 下映射为 command / optionright
+        engine._sleep_interruptible = lambda _s: None
+        engine._execute_keyboard_action(
+            {"type": "keyboard", "keys": ["win", "ralt", "v"], "action_mode": "同时按下"},
+            0,
+        )
+        assert ("down", "command") in key_events
+        assert ("down", "optionright") in key_events
