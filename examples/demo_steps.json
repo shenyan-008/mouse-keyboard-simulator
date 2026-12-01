@@ -1,0 +1,57 @@
+{
+  "version": "1.0.4",
+  "list_name": "示例步骤",
+  "steps": [
+    {
+      "type": "mouse",
+      "action": "移动鼠标",
+      "x": 0,
+      "y": 0,
+      "relative_mode": "相对屏幕中心",
+      "offset_x": 0,
+      "offset_y": 0,
+      "click_count": 1,
+      "hold_duration": 0.0,
+      "scroll_distance": 0,
+      "relative_move": false,
+      "smooth_move": true,
+      "move_speed": 0.3,
+      "modifiers": [],
+      "pre_delay": 0.5,
+      "post_delay": 0.3,
+      "description": "鼠标移动鼠标 相对屏幕中心:(+0,+0)",
+      "enabled": true
+    },
+    {
+      "type": "text",
+      "text": "Hello AutoSimulator 001",
+      "simulate_typing": true,
+      "auto_enter": true,
+      "text_interval": 0.05,
+      "text_interval_mode": "fixed",
+      "text_interval_min": 0.03,
+      "text_interval_max": 0.12,
+      "pre_delay": 0.3,
+      "post_delay": 0.3,
+      "description": "输入文本: Hello AutoSimulator 001",
+      "enabled": true,
+      "use_random": false,
+      "random_config": {}
+    },
+    {
+      "type": "keyboard",
+      "subtype": "sequence",
+      "keys": ["Enter"],
+      "action_mode": "顺序按下",
+      "key_interval": 0.1,
+      "key_interval_mode": "fixed",
+      "key_interval_min": 0.5,
+      "key_interval_max": 2.0,
+      "hold_duration": 0.0,
+      "pre_delay": 0.2,
+      "post_delay": 0.2,
+      "description": "按键: Enter",
+      "enabled": true
+    }
+  ]
+}

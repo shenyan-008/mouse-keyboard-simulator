@@ -1,0 +1,57 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+*.pyc
+
+# Virtual environment
+venv/
+env/
+.env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Backup files
+*.bak
+*.backup
+
+# Broken/backup source files
+*_broken.py
+*_backup.pyc
+
+# Distribution
+dist/
+build/
+*.egg-info/
+*.spec
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# 便携运行数据与本地构建/验证产物（不提交）
+data/
+builds/
+release/
+build-*/
+probe_v100/
+_probe_*.exe
+scripts/validation/
+config.json.backup-*
+configs/*.backup-*
+*.backup-*
+*.shortcuts-backup-*
+*.shortcuts-pending-*
+*.migrate-tmp
+*.restore-*
+*.pending-*
+.pytest_cache/
+.claude/
+%SystemDrive%/
+

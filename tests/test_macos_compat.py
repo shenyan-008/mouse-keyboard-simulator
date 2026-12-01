@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""macOS 跨平台兼容层单元测试（在 Windows / macOS / Linux 均可纯沙盒运行）。"""
+
+from pathlib import Path
+import plistlib
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from core import config_paths
+from core.config_manager import ConfigManager
+from core.platform_macos import (
+    execute_macos_text_action,
+    get_macos_foreground_window_origin,
+    move_to_macos_trash,
+    set_macos_clipboard_text,
+)
+from scripts.build_mac import generate_icns_from_ico, patch_app_info_plist
+
+
+def test_move_to_macos_trash_preserves_file_and_handles_collision(tmp_path):
+    trash = tmp_path / ".Trash"
+    src1 = tmp_path / "work1" / "demo.json"
+    src1.parent.mkdir(parents=True)
+    src1.write_text('{"a": 1}', encoding="utf-8")
+
+    src2 = tmp_path / "work2" / "demo.json"
+    src2.parent.mkdir(parents=True)
+    src2.write_text('{"a": 2}', encoding="utf-8")
+
+    assert move_to_macos_trash(src1, trash_dir=trash) is True
+    assert not src1.exists()
+    assert (trash / "demo.json").read_text(encoding="utf-8") == '{"a": 1}'
+
+    # 第二次移入同名文件时必须加时间戳保留两份，绝不覆盖已有废纸篓文件
+    assert move_to_macos_trash(src2, trash_dir=trash) is True
+    assert not src2.exists()
+    trashed_files = sorted(trash.glob("demo*.json"))
+    assert len(trashed_files) == 2
+    contents = {f.read_text(encoding="utf-8") for f in trashed_files}
+    assert contents == {'{"a": 1}', '{"a": 2}'}
+
+
+def test_config_manager_recycle_delegates_on_darwin(tmp_path, monkeypatch):
+    trash = tmp_path / "Trash"
+    victim = tmp_path / "old_list.json"
+    victim.write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr("sys.platform", "darwin")
+    with patch("core.platform_macos.move_to_macos_trash", side_effect=lambda p: move_to_macos_trash(p, trash_dir=trash)):
+        assert ConfigManager._move_to_recycle_bin(str(victim)) is True
+    assert not victim.exists()
+    assert (trash / "old_list.json").is_file()
+
+
+def test_macos_app_bundle_config_paths_portable_vs_applications(tmp_path, monkeypatch):
+    monkeypatch.delenv(config_paths.CONFIG_DIR_ENV, raising=False)
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+
+    # 1. 便携目录中的 .app -> 使用 .app 同级目录的 data/
+    portable_dir = tmp_path / "MyPortableFolder"
+    fake_exe = portable_dir / "自动模拟鼠标键盘程序.app" / "Contents" / "MacOS" / "自动模拟鼠标键盘程序"
+    fake_exe.parent.mkdir(parents=True)
+    fake_exe.write_bytes(b"")
+    monkeypatch.setattr("sys.executable", str(fake_exe))
+
+    assert config_paths.project_root() == portable_dir.resolve()
+    assert config_paths.config_root() == portable_dir.resolve() / "data"
+
+    # 2. 位于只读目录或无写权限时 -> 自动回退到 ~/Library/Application Support/...
+    fake_home = tmp_path / "FakeHome"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    with patch("os.access", return_value=False):
+        fallback_root = config_paths.config_root()
+    assert "Library/Application Support/AutoSimulator" in fallback_root.as_posix()
+
+
+def test_set_macos_clipboard_and_text_actions():
+    calls = []
+
+    def fake_run(cmd, input=None, check=True, timeout=3):
+        calls.append((cmd, input))
+        return SimpleNamespace(returncode=0)
+
+    set_macos_clipboard_text("你好 macOS @#$%", run_cmd=fake_run)
+    assert calls == [(["pbcopy"], "你好 macOS @#$%".encode("utf-8"))]
+
+    # 验证整段粘贴模式与逐字输入模式（Mock pynput Controller）
+    fake_controller = MagicMock()
+    fake_key = SimpleNamespace(cmd="CMD", ctrl="CTRL", enter="ENTER", tab="TAB")
+    fake_keyboard_mod = SimpleNamespace(Controller=lambda: fake_controller, Key=fake_key)
+
+    clipped = []
+    sleeps = []
+    with patch.dict("sys.modules", {"pynput": SimpleNamespace(keyboard=fake_keyboard_mod), "pynput.keyboard": fake_keyboard_mod}):
+        execute_macos_text_action(
+            "中文粘贴!",
+            simulate_typing=False,
+            auto_enter=True,
+            clipboard_setter=clipped.append,
+            sleep_func=sleeps.append,
+        )
+        assert clipped == ["中文粘贴!"]
+        fake_controller.press.assert_any_call("CMD")
+        fake_controller.press.assert_any_call("v")
+        fake_controller.release.assert_any_call("CMD")
+        fake_controller.press.assert_any_call("ENTER")
+
+        fake_controller.reset_mock()
+        execute_macos_text_action(
+            "A中\n",
+            simulate_typing=True,
+            auto_enter=False,
+            text_interval=0.05,
+            sleep_func=sleeps.append,
+        )
+        fake_controller.type.assert_any_call("A")
+        fake_controller.type.assert_any_call("中")
+        fake_controller.press.assert_any_call("ENTER")
+
+
+def test_get_macos_foreground_window_origin_parsing():
+    ok_proc = SimpleNamespace(returncode=0, stdout="128, 256\n", stderr="")
+    assert get_macos_foreground_window_origin(run_cmd=lambda *a, **kw: ok_proc) == (128, 256)
+
+    denied_proc = SimpleNamespace(returncode=1, stdout="", stderr="Not authorized to send Apple events")
+    with pytest.raises(RuntimeError, match="辅助功能"):
+        get_macos_foreground_window_origin(run_cmd=lambda *a, **kw: denied_proc)
+
+
+def test_pynput_key_mapping_handles_missing_insert_on_macos():
+    from core.backends.pynput_backend import _build_pynput_key_mapping
+
+    # 模拟 macOS pynput.keyboard.Key（不含 insert / menu / num_lock）
+    darwin_key = SimpleNamespace(
+        ctrl="ctrl", alt="alt", shift="shift", cmd="cmd",
+        tab="tab", enter="enter", space="space", backspace="backspace",
+        delete="delete", esc="esc", up="up", down="down", left="left", right="right",
+        f1="f1", f5="f5",
+    )
+    mapping = _build_pynput_key_mapping(SimpleNamespace(Key=darwin_key))
+    assert mapping["cmd"] == "cmd"
+    assert mapping["command"] == "cmd"
+    assert mapping["numenter"] == "enter"
+    assert "insert" not in mapping
+
+
+def test_build_mac_plist_patch_and_iconset_generation(tmp_path):
+    plist_file = tmp_path / "Info.plist"
+    with plist_file.open("wb") as fp:
+        plistlib.dump({"CFBundleExecutable": "app"}, fp)
+
+    patch_app_info_plist(plist_file, "1.0.5")
+    with plist_file.open("rb") as fp:
+        patched = plistlib.load(fp)
+    assert patched["NSHighResolutionCapable"] is True
+    assert patched["CFBundleShortVersionString"] == "1.0.5"
+    assert "NSAppleEventsUsageDescription" in patched
+
+    repo_ico = Path(__file__).resolve().parents[1] / "app_icon.ico"
+    if repo_ico.is_file():
+        out = generate_icns_from_ico(
+            repo_ico,
+            tmp_path,
+            run_cmd=lambda *a, **kw: SimpleNamespace(returncode=1, stdout="", stderr="no iconutil on windows"),
+        )
+        assert out == repo_ico
+        assert (tmp_path / "app_icon.iconset" / "icon_512x512@2x.png").is_file()

@@ -1,0 +1,149 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+jobs:
+  test-windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Syntax compile check (core/gui/main)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python -X utf8 -c "import pathlib; files=[pathlib.Path('main.py')]+sorted(pathlib.Path('core').rglob('*.py'))+sorted(pathlib.Path('gui').rglob('*.py')); files=[p for p in files if not p.name.endswith('_broken.py')]; [compile(p.read_bytes(), str(p), 'exec') for p in files]; print('COMPILE_OK', len(files))"
+
+      - name: Headless smoke test (default console encoding)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          QT_QPA_PLATFORM: "offscreen"
+        run: python main.py --smoke-test
+
+      - name: Run full isolated test suite
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          QT_QPA_PLATFORM: "offscreen"
+        run: python -X utf8 -m pytest
+
+  test-macos:
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -r requirements-dev.txt
+
+      - name: Headless smoke test on macOS
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          QT_QPA_PLATFORM: "offscreen"
+        run: python -X utf8 main.py --smoke-test
+
+      - name: Run full isolated test suite on macOS
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          QT_QPA_PLATFORM: "offscreen"
+        run: python -X utf8 -m pytest
+
+  build-portable-artifact:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [test-windows, test-macos]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Build clean portable executable (no local personal data)
+        run: python -X utf8 scripts/build_exe.py
+
+      - name: Upload portable release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-windows-exe
+          path: dist/v*/*
+
+  build-macos-artifact:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [test-windows, test-macos]
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -r requirements-dev.txt
+
+      - name: Build macOS .app / .dmg / .zip
+        run: python -X utf8 scripts/build_mac.py
+
+      - name: Verify frozen macOS .app smoke test
+        env:
+          QT_QPA_PLATFORM: "offscreen"
+        run: |
+          APP_BIN=$(find dist -path "*.app/Contents/MacOS/*" -type f | head -n 1)
+          "$APP_BIN" --smoke-test
+
+      - name: Upload macOS release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-macos-arm64
+          path: |
+            dist/v*-macos-*/*.dmg
+            dist/v*-macos-*/*.zip
+            dist/v*-macos-*/版本信息.txt
