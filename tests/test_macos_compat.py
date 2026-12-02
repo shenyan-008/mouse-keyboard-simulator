@@ -426,9 +426,8 @@ def test_macos_quartz_hotkey_tap_zero_hitoolbox_and_ghost_modifier_cleanup(monke
 
     # 模拟丢失 Control KeyUp（幽灵修饰键残留），但硬件 HID 标志已归零 -> 按单键 F6 (vk=0x61) 必须正常触发 stop！
     hid_flags["val"] = 0
-    with patch("core.macos_hotkey_tap.is_darwin_modifier_physically_down", side_effect=lambda tok: bool(hid_flags["val"])):
-        tap_listener._handle_event(None, 10, {"vk": 0x61, "repeat": 0}, None)
-        tap_listener._handle_event(None, 11, {"vk": 0x61}, None)
+    tap_listener._handle_event(None, 10, {"vk": 0x61, "repeat": 0}, None)
+    tap_listener._handle_event(None, 11, {"vk": 0x61}, None)
     assert triggered == ["start", "stop"]
 
     # 模拟系统因超时禁用 EventTap -> 自动重新启用

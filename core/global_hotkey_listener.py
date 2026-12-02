@@ -81,7 +81,9 @@ class GlobalHotkeyListener(QObject):
             return True
         if sys.platform == "darwin":
             from core.macos_hotkey_tap import is_darwin_modifier_physically_down
-            return is_darwin_modifier_physically_down(mod_token)
+            return is_darwin_modifier_physically_down(
+                mod_token, quartz_mod=getattr(self.listener, "_quartz", None)
+            )
         if os.name != "nt":
             return True
         try:
