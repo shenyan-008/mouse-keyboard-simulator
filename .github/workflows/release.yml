@@ -136,18 +136,40 @@ jobs:
 
       - name: Generate SHA256SUMS.txt and Release Notes header
         run: |
-          cd release_assets
-          ls -lh
-          sha256sum *.zip *.dmg > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-          cd ..
-          cat << 'EOF' > release_body.md
-          ### 📦 双平台免安装成品包下载指南
+          python3 - << 'PY'
+          import hashlib, pathlib, shutil
 
-          - **Windows 10 / 11 (x64)**：下载 `*_Windows_x64_portable.zip`，解压到任意普通可写目录后双击 `自动模拟鼠标键盘程序.exe` 即可直接运行（配置自动保存在同级 `data/` 文件夹）。
-          - **macOS (Apple Silicon M1/M2/M3/M4)**：下载 `*_macOS_arm64.dmg`（或 `.zip`），首次打开如遇系统拦截请先双击包内的 `首次打开修复权限.command`（或在 Finder 右键选择「打开」），并在「系统设置 → 隐私与安全性 → 辅助功能 & 输入监控」中勾选授权。
-          - **完整性校验**：各安装包 SHA-256 哈希见附件 `SHA256SUMS.txt`。
-          EOF
+          assets_dir = pathlib.Path("release_assets")
+          for p in list(assets_dir.rglob("*")):
+              if p.is_file() and p.suffix.lower() in (".zip", ".dmg") and p.parent != assets_dir:
+                  shutil.move(str(p), str(assets_dir / p.name))
+          for d in sorted(assets_dir.rglob("*"), reverse=True):
+              if d.is_dir() and not any(d.iterdir()):
+                  d.rmdir()
+
+          pkgs = sorted(
+              [p for p in assets_dir.iterdir() if p.is_file() and p.suffix.lower() in (".zip", ".dmg")],
+              key=lambda x: x.name,
+          )
+          print("FOUND_PACKAGES:", [p.name for p in pkgs])
+          assert len(pkgs) >= 3, f"Expected >= 3 release packages (.zip/.dmg), got: {[p.name for p in pkgs]}"
+
+          lines = []
+          for pkg in pkgs:
+              digest = hashlib.sha256(pkg.read_bytes()).hexdigest()
+              lines.append(f"{digest}  {pkg.name}")
+          sums_text = "\n".join(lines) + "\n"
+          (assets_dir / "SHA256SUMS.txt").write_text(sums_text, encoding="utf-8")
+          print(sums_text, end="")
+
+          pathlib.Path("release_body.md").write_text(
+              "### 📦 双平台免安装成品包下载指南\n\n"
+              "- **Windows 10 / 11 (x64)**：下载 `*_Windows_x64_portable.zip`，解压到任意普通可写目录后双击 `自动模拟鼠标键盘程序.exe` 即可直接运行（配置自动保存在同级 `data/` 文件夹）。\n"
+              "- **macOS (Apple Silicon M1/M2/M3/M4)**：下载 `*_macOS_arm64.dmg`（或 `.zip`），首次打开如遇系统拦截请先双击包内的 `首次打开修复权限.command`（或在 Finder 右键选择「打开」），并在「系统设置 → 隐私与安全性 → 辅助功能 & 输入监控」中勾选授权。\n"
+              "- **完整性校验**：各安装包 SHA-256 哈希见附件 `SHA256SUMS.txt`。\n",
+              encoding="utf-8",
+          )
+          PY
 
       - name: Create GitHub Release and attach dual-platform assets
         uses: softprops/action-gh-release@v2
