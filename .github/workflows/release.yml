@@ -1,0 +1,164 @@
+name: Release
+
+# 平时完全休眠；仅当维护者显式推送 vX.Y.Z 版本标签（如 git push origin v1.0.9）时触发双端官方构建与 Releases 上架
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Verify Git tag matches core/version.py
+        shell: bash
+        run: |
+          python -X utf8 -c 'import os; from core.version import APP_VERSION; tag=os.environ["GITHUB_REF_NAME"]; expected=f"v{APP_VERSION}"; assert tag == expected, f"Tag {tag!r} != {expected!r}"; print("TAG_VERSION_OK", tag)'
+
+      - name: Run full isolated test gate on Windows
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          QT_QPA_PLATFORM: "offscreen"
+        run: python -X utf8 -m pytest -q
+
+      - name: Build clean Windows portable EXE (zero personal config)
+        run: python -X utf8 scripts/build_exe.py
+
+      - name: Smoke-test frozen Windows EXE and package portable ZIP
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: "offscreen"
+        run: |
+          python -X utf8 -c '
+          import hashlib, os, pathlib, subprocess, zipfile
+          from core.version import APP_TITLE, APP_VERSION
+          root = pathlib.Path(".").resolve()
+          outdir = root / "dist" / f"v{APP_VERSION}"
+          exe = outdir / f"{APP_TITLE}.exe"
+          assert exe.is_file(), f"Missing built EXE: {exe}"
+          subprocess.run([str(exe), "--smoke-test"], check=True)
+          zip_name = f"{APP_TITLE}_v{APP_VERSION}_Windows_x64_portable.zip"
+          zip_path = outdir / zip_name
+          prefix = f"{APP_TITLE}_v{APP_VERSION}_Windows_x64/"
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+              zf.write(exe, prefix + exe.name)
+              zf.write(outdir / "版本信息.txt", prefix + "版本信息.txt")
+              zf.write(root / "LICENSE", prefix + "LICENSE")
+              zf.write(root / "README.md", prefix + "README.md")
+              zf.write(root / "examples" / "demo_steps.json", prefix + "examples/demo_steps.json")
+              zf.writestr(prefix + "data/configs/", "")
+          print("WIN_ZIP_READY", zip_path, zip_path.stat().st_size, hashlib.sha256(zip_path.read_bytes()).hexdigest())
+          '
+
+      - name: Upload Windows release ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          if-no-files-found: error
+          path: dist/v*/*_Windows_x64_portable.zip
+
+  build-macos-release:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -r requirements-dev.txt
+
+      - name: Verify Git tag matches core/version.py
+        run: |
+          python -X utf8 -c 'import os; from core.version import APP_VERSION; tag=os.environ["GITHUB_REF_NAME"]; expected=f"v{APP_VERSION}"; assert tag == expected, f"Tag {tag!r} != {expected!r}"; print("TAG_VERSION_OK", tag)'
+
+      - name: Run full isolated test gate on macOS
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          QT_QPA_PLATFORM: "offscreen"
+        run: python -X utf8 -m pytest -q
+
+      - name: Build macOS .app, .dmg, and .zip (zero personal config)
+        run: python -X utf8 scripts/build_mac.py
+
+      - name: Smoke-test frozen macOS .app binary
+        env:
+          QT_QPA_PLATFORM: "offscreen"
+        run: |
+          APP_BIN=$(find dist -path "*.app/Contents/MacOS/*" -type f | head -n 1)
+          test -n "$APP_BIN"
+          "$APP_BIN" --smoke-test
+
+      - name: Upload macOS release DMG and ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64
+          if-no-files-found: error
+          path: |
+            dist/v*-macos-*/*.dmg
+            dist/v*-macos-*/*.zip
+
+  publish-github-release:
+    needs: [build-windows-release, build-macos-release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Windows and macOS release packages
+        uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and Release Notes header
+        run: |
+          cd release_assets
+          ls -lh
+          sha256sum *.zip *.dmg > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cd ..
+          cat << 'EOF' > release_body.md
+          ### 📦 双平台免安装成品包下载指南
+
+          - **Windows 10 / 11 (x64)**：下载 `*_Windows_x64_portable.zip`，解压到任意普通可写目录后双击 `自动模拟鼠标键盘程序.exe` 即可直接运行（配置自动保存在同级 `data/` 文件夹）。
+          - **macOS (Apple Silicon M1/M2/M3/M4)**：下载 `*_macOS_arm64.dmg`（或 `.zip`），首次打开如遇系统拦截请先双击包内的 `首次打开修复权限.command`（或在 Finder 右键选择「打开」），并在「系统设置 → 隐私与安全性 → 辅助功能 & 输入监控」中勾选授权。
+          - **完整性校验**：各安装包 SHA-256 哈希见附件 `SHA256SUMS.txt`。
+          EOF
+
+      - name: Create GitHub Release and attach dual-platform assets
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "自动模拟鼠标键盘程序 ${{ github.ref_name }}"
+          body_path: release_body.md
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: |
+            release_assets/*.zip
+            release_assets/*.dmg
+            release_assets/SHA256SUMS.txt

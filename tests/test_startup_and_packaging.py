@@ -61,3 +61,21 @@ def test_build_exe_defaults_to_clean_data_without_personal_config():
     custom = mod.parse_args(["--include-local-data", "--windowed"])
     assert custom.include_local_data is True
     assert custom.windowed is True
+
+
+def test_release_workflow_triggers_only_on_semver_tags_and_builds_dual_os():
+    from pathlib import Path
+
+    wf = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "release.yml"
+    assert wf.is_file()
+    content = wf.read_text(encoding="utf-8")
+    # 必须仅在推送 vX.Y.Z 版本标签时触发，绝不在普通 push / PR / 分支合并时误发版
+    assert '"v[0-9]+.[0-9]+.[0-9]+"' in content
+    assert "branches:" not in content
+    assert "pull_request:" not in content
+    assert "contents: write" in content
+    assert "scripts/build_exe.py" in content
+    assert "scripts/build_mac.py" in content
+    assert "--include-local-data" not in content
+    assert "SHA256SUMS.txt" in content
+    assert "softprops/action-gh-release@v2" in content
