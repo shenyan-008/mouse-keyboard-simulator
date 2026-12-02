@@ -58,9 +58,11 @@ def test_build_exe_defaults_to_clean_data_without_personal_config():
     defaults = mod.parse_args([])
     assert defaults.include_local_data is False
     assert defaults.windowed is False
-    custom = mod.parse_args(["--include-local-data", "--windowed"])
+    assert defaults.outdir_tag == ""
+    custom = mod.parse_args(["--include-local-data", "--windowed", "--outdir-tag", "v1.0.9-windows-x64"])
     assert custom.include_local_data is True
     assert custom.windowed is True
+    assert custom.outdir_tag == "v1.0.9-windows-x64"
 
 
 def test_release_workflow_triggers_only_on_semver_tags_and_builds_dual_os():
@@ -79,3 +81,18 @@ def test_release_workflow_triggers_only_on_semver_tags_and_builds_dual_os():
     assert "--include-local-data" not in content
     assert "SHA256SUMS.txt" in content
     assert "softprops/action-gh-release@v2" in content
+
+
+def test_soak_probe_platform_metrics_non_negative():
+    from core.soak_probe import _read_os_thread_count, _read_rss_mb, _read_win32_gui_handles
+
+    pid = os.getpid()
+    rss = _read_rss_mb(pid)
+    threads = _read_os_thread_count(pid)
+    gdi, usr = _read_win32_gui_handles()
+    assert threads >= 1
+    if os.name == "nt":
+        assert rss > 1.0
+        assert gdi >= 0 and usr >= 0
+    elif sys.platform == "darwin":
+        assert rss > 1.0

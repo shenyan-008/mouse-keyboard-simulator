@@ -72,13 +72,19 @@ def parse_args(argv=None):
         action="store_true",
         help="使用 --windowed 无控制台窗口模式打包（默认带控制台以便查看日志）",
     )
+    parser.add_argument(
+        "--outdir-tag",
+        default="",
+        help="可选自定义输出子目录名（如 v1.0.9-windows-x64，避免覆盖已存在的同版本目录；默认使用 v<APP_VERSION>）",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv=None):
     args = parse_args(argv)
-    outdir = PROJECT / "dist" / f"v{APP_VERSION}"
-    work = PROJECT / "build" / f"v{APP_VERSION}"
+    folder_tag = args.outdir_tag.strip() if getattr(args, "outdir_tag", "") else f"v{APP_VERSION}"
+    outdir = PROJECT / "dist" / folder_tag
+    work = PROJECT / "build" / folder_tag
     exe = outdir / EXE_NAME
     if exe.exists() or work.exists():
         print("已存在同版本构建产物，拒绝覆盖（按非必要不删除原则）：")

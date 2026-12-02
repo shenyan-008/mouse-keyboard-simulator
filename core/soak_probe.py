@@ -8,10 +8,14 @@ import gc
 import json
 import os
 from pathlib import Path
-import resource
 import sys
 import threading
 import time
+
+try:
+    import resource
+except ImportError:  # Windows 无 Unix resource 模块
+    resource = None
 
 from PyQt5.QtCore import QPoint, QTimer
 from PyQt5.QtGui import QCursor
@@ -33,7 +37,37 @@ class _MachTaskBasicInfo(ctypes.Structure):
 
 
 def _read_rss_mb(pid: int) -> float:
-    del pid
+    if os.name == "nt":
+        try:
+            from ctypes import wintypes
+
+            class _ProcessMemoryCounters(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            kernel32 = ctypes.windll.kernel32
+            psapi = ctypes.windll.psapi
+            kernel32.GetCurrentProcess.argtypes = []
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+            psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+            pmc = _ProcessMemoryCounters()
+            pmc.cb = ctypes.sizeof(pmc)
+            if psapi.GetProcessMemoryInfo(kernel32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb):
+                return round(pmc.WorkingSetSize / (1024.0 * 1024.0), 2)
+        except Exception:
+            pass
+        return 0.0
     if sys.platform == "darwin":
         try:
             libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
@@ -43,12 +77,55 @@ def _read_rss_mb(pid: int) -> float:
                 return round(info.resident_size / (1024.0 * 1024.0), 2)
         except Exception:
             pass
-        return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024.0 * 1024.0), 2)
+        if resource is not None:
+            return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024.0 * 1024.0), 2)
     return 0.0
 
 
 def _read_os_thread_count(pid: int) -> int:
-    del pid
+    if os.name == "nt":
+        try:
+            from ctypes import wintypes
+
+            class _ThreadEntry32(ctypes.Structure):
+                _fields_ = [
+                    ("dwSize", wintypes.DWORD),
+                    ("cntUsage", wintypes.DWORD),
+                    ("th32ThreadID", wintypes.DWORD),
+                    ("th32OwnerProcessID", wintypes.DWORD),
+                    ("tpBasePri", ctypes.c_long),
+                    ("tpDeltaPri", ctypes.c_long),
+                    ("dwFlags", wintypes.DWORD),
+                ]
+
+            kernel32 = ctypes.windll.kernel32
+            kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+            kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+            kernel32.Thread32First.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ThreadEntry32)]
+            kernel32.Thread32First.restype = wintypes.BOOL
+            kernel32.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ThreadEntry32)]
+            kernel32.Thread32Next.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+            snap = kernel32.CreateToolhelp32Snapshot(0x00000004, 0)
+            if snap and snap != wintypes.HANDLE(-1).value:
+                try:
+                    te = _ThreadEntry32()
+                    te.dwSize = ctypes.sizeof(te)
+                    count = 0
+                    if kernel32.Thread32First(snap, ctypes.byref(te)):
+                        while True:
+                            if int(te.th32OwnerProcessID) == int(pid):
+                                count += 1
+                            if not kernel32.Thread32Next(snap, ctypes.byref(te)):
+                                break
+                    if count > 0:
+                        return count
+                finally:
+                    kernel32.CloseHandle(snap)
+        except Exception:
+            pass
+        return threading.active_count()
     if sys.platform == "darwin":
         try:
             libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
@@ -66,6 +143,24 @@ def _read_os_thread_count(pid: int) -> int:
         except Exception:
             pass
     return threading.active_count()
+
+
+def _read_win32_gui_handles() -> tuple:
+    """在 Windows 下返回当前进程的 (GDI 句柄数, USER 句柄数)；非 Windows 返回 (-1, -1)。"""
+    if os.name != "nt":
+        return (-1, -1)
+    try:
+        from ctypes import wintypes
+        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.windll.user32
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        user32.GetGuiResources.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        user32.GetGuiResources.restype = wintypes.DWORD
+        hproc = kernel32.GetCurrentProcess()
+        return (int(user32.GetGuiResources(hproc, 0)), int(user32.GetGuiResources(hproc, 1)))
+    except Exception:
+        return (-1, -1)
 
 
 def _read_open_fd_count() -> int:
@@ -130,6 +225,7 @@ def attach_soak_probe(
             tlw = [w for w in app.topLevelWidgets() if not (isinstance(w, QMenu) and not w.isVisible())]
             active_timers = sum(1 for t in window.findChildren(QTimer) if t.isActive())
 
+            gdi_h, user_h = _read_win32_gui_handles()
             record = {
                 "kind": "sample",
                 "sample_index": idx,
@@ -142,6 +238,8 @@ def attach_soak_probe(
                 "os_threads": _read_os_thread_count(pid),
                 "py_threads": threading.active_count(),
                 "open_fds": _read_open_fd_count(),
+                "gdi_handles": gdi_h,
+                "user_handles": user_h,
                 "ui_ping_ms": ui_ping_ms,
                 "window_visible": bool(window.isVisible()),
                 "window_responsive": bool(ui_ping_ms < 500.0),
@@ -163,6 +261,7 @@ def attach_soak_probe(
                 window.stop_execution()
 
                 def _shutdown():
+                    end_gdi, end_user = _read_win32_gui_handles()
                     end_record = {
                         "kind": "summary",
                         "elapsed_s": round(time.monotonic() - state["started_mono"], 2),
@@ -171,6 +270,8 @@ def attach_soak_probe(
                         "engine_stopped": not bool(engine.is_running),
                         "rss_mb": _read_rss_mb(pid),
                         "open_fds": _read_open_fd_count(),
+                        "gdi_handles": end_gdi,
+                        "user_handles": end_user,
                         "os_threads": _read_os_thread_count(pid),
                         "preview_count": state["preview_count"],
                         "context_menu_count": state["context_menu_count"],

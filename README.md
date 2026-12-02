@@ -104,6 +104,7 @@ scripts\启动程序.bat
 │   ├── random_text_engine.py    # 随机文本生成引擎
 │   ├── text_increment_engine.py # 文本智能识别与步进引擎
 │   ├── window_locator.py        # 跨平台外部目标活动窗口定位器（排除本进程与隐形系统窗）
+│   ├── soak_probe.py            # 按需激活的非侵入式长稳挂机采样探针（MKS_SOAK_RUN_SECONDS）
 │   └── version.py               # 唯一版本号来源
 ├── gui/                         # PyQt5 图形界面层
 │   ├── main_window.py           # 主窗口、菜单、导入导出与退出安全收尾
