@@ -74,6 +74,8 @@ class PositionCaptureWidget(QWidget):
         
     def paintEvent(self, event):
         """绘制事件 - 支持多屏幕"""
+        if getattr(self, "_surface_released", False):
+            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         
@@ -149,8 +151,20 @@ class PositionCaptureWidget(QWidget):
         if hasattr(self, "timer") and self.timer is not None and self.timer.isActive():
             self.timer.stop()
 
+    def _release_darwin_backing_surface(self):
+        """macOS Retina 下关闭全屏透明窗口前先缩至 1x1 并同步刷新，立即释放 ~27MB QIOSurface 缓冲。"""
+        if sys.platform == "darwin" and not getattr(self, "_surface_released", False):
+            self._surface_released = True
+            try:
+                if self.isVisible():
+                    self.resize(1, 1)
+                    self.repaint()
+            except Exception:
+                pass
+
     def closeEvent(self, event):
         self._stop_capture_timer()
+        self._release_darwin_backing_surface()
         super().closeEvent(event)
         self.deleteLater()
 
@@ -475,6 +489,8 @@ class ScreenPositionWidget(QWidget):
             try:
                 if hasattr(widget, "_stop_capture_timer"):
                     widget._stop_capture_timer()
+                if hasattr(widget, "_release_darwin_backing_surface"):
+                    widget._release_darwin_backing_surface()
                 widget.close()
                 widget.deleteLater()
             except RuntimeError:
@@ -563,6 +579,8 @@ class ScreenPositionWidget(QWidget):
         if self._preview_overlay is not None:
             overlay, self._preview_overlay = self._preview_overlay, None
             try:
+                if hasattr(overlay, "_release_darwin_backing_surface"):
+                    overlay._release_darwin_backing_surface()
                 overlay.close()
                 overlay.deleteLater()
             except RuntimeError:

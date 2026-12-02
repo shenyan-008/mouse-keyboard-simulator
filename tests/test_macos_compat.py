@@ -2,8 +2,10 @@
 # -*- coding: utf-8 -*-
 """macOS 跨平台兼容层单元测试（在 Windows / macOS / Linux 均可纯沙盒运行）。"""
 
+import json
 from pathlib import Path
 import plistlib
+import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -433,3 +435,91 @@ def test_macos_quartz_hotkey_tap_zero_hitoolbox_and_ghost_modifier_cleanup(monke
     # 模拟系统因超时禁用 EventTap -> 自动重新启用
     tap_listener._handle_event(None, 0xFFFFFFFE, {}, None)
     assert reenabled == [("FAKE_TAP", True)]
+
+
+def test_macos_quartz_window_origin_zorder_and_exclude_self():
+    fake_windows = [
+        # 菜单栏/悬浮层 layer != 0 必须跳过
+        {"kCGWindowLayer": 25, "kCGWindowOwnerPID": 999, "kCGWindowAlpha": 1.0, "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 1600, "Height": 30}},
+        # 本程序自身顶层窗口 (pid=100)
+        {"kCGWindowLayer": 0, "kCGWindowOwnerPID": 100, "kCGWindowAlpha": 1.0, "kCGWindowBounds": {"X": 140, "Y": 90, "Width": 1200, "Height": 800}},
+        # Z 序紧随其后的外部目标窗口 (如 TextEdit/Finder, pid=200)
+        {"kCGWindowLayer": 0, "kCGWindowOwnerPID": 200, "kCGWindowAlpha": 1.0, "kCGWindowBounds": {"X": 320, "Y": 180, "Width": 900, "Height": 640}},
+    ]
+    fake_q = SimpleNamespace(
+        kCGWindowListOptionOnScreenOnly=1,
+        kCGWindowListExcludeDesktopElements=16,
+        kCGNullWindowID=0,
+        CGWindowListCopyWindowInfo=lambda _opts, _wid: fake_windows,
+    )
+    assert get_macos_foreground_window_origin(quartz_mod=fake_q) == (140, 90)
+    assert get_macos_foreground_window_origin(exclude_pid=100, quartz_mod=fake_q) == (320, 180)
+    # 若桌面仅有自身窗口，优雅回退至自身窗口而非崩溃
+    only_self_q = SimpleNamespace(
+        kCGWindowListOptionOnScreenOnly=1,
+        kCGWindowListExcludeDesktopElements=16,
+        kCGNullWindowID=0,
+        CGWindowListCopyWindowInfo=lambda _opts, _wid: [fake_windows[1]],
+    )
+    assert get_macos_foreground_window_origin(exclude_pid=100, quartz_mod=only_self_q) == (140, 90)
+
+
+def test_darwin_capture_and_preview_surface_shrink_on_close(monkeypatch):
+    from PyQt5.QtWidgets import QApplication
+    from gui.position_preview import PositionPreviewOverlay
+    from gui.screen_position import PositionCaptureWidget
+
+    _ = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    overlay = PositionPreviewOverlay(160, 120)
+    overlay.show()
+    overlay._release_darwin_backing_surface()
+    assert overlay._surface_released is True
+    assert (overlay.width(), overlay.height()) == (1, 1)
+    overlay.close()
+
+    cap = PositionCaptureWidget()
+    cap.show()
+    cap._release_darwin_backing_surface()
+    assert cap._surface_released is True
+    assert (cap.width(), cap.height()) == (1, 1)
+    cap.close()
+
+
+def test_soak_probe_attaches_samples_and_stops_cleanly(tmp_path, monkeypatch):
+    from PyQt5.QtTest import QTest
+    from PyQt5.QtWidgets import QApplication
+    from core.config_manager import ConfigManager
+    from core.global_hotkey_listener import GlobalHotkeyListener
+    from core.soak_probe import attach_soak_probe
+    from gui.main_window import MainWindow
+
+    monkeypatch.setenv("MKS_CONFIG_DIR", str(tmp_path / "cfg"))
+    app = QApplication.instance() or QApplication([])
+    with patch.object(GlobalHotkeyListener, "start_listening", return_value=False):
+        win = MainWindow(config_manager=ConfigManager())
+    win.auto_save_action.setChecked(False)
+    win.show()
+    log_file = tmp_path / "soak.jsonl"
+    state = attach_soak_probe(
+        app,
+        win,
+        duration_seconds=1.0,
+        interval_seconds=0.3,
+        log_path=str(log_file),
+        quit_app_on_finish=False,
+    )
+    for _ in range(40):
+        if state.get("summary_written"):
+            break
+        QTest.qWait(80)
+    win.deleteLater()
+    lines = [json.loads(ln) for ln in log_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    samples = [r for r in lines if r.get("kind") == "sample"]
+    summaries = [r for r in lines if r.get("kind") == "summary"]
+    assert len(samples) >= 3
+    assert len(summaries) == 1
+    assert summaries[0]["engine_stopped"] is True
+    assert summaries[0]["final_loop"] >= 1
+

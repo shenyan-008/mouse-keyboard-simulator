@@ -155,8 +155,46 @@ def get_macos_screen_center():
     raise RuntimeError("无法获取 macOS 主屏幕尺寸")
 
 
-def get_macos_foreground_window_origin(run_cmd=subprocess.run, exclude_pid=None):
-    """获取 macOS 当前前台目标应用窗口左上角坐标 (x, y)。"""
+def _query_quartz_window_origin(exclude_pid=None, quartz_mod=None):
+    """通过 Quartz CGWindowListCopyWindowInfo 按真实 Z 序读取最上层目标窗口左上角（零 AppleEvents 权限弹窗、亚毫秒级）。"""
+    q = quartz_mod
+    if q is None:
+        import Quartz as q
+    options = int(q.kCGWindowListOptionOnScreenOnly) | int(q.kCGWindowListExcludeDesktopElements)
+    win_list = q.CGWindowListCopyWindowInfo(options, q.kCGNullWindowID) or []
+    excluded = int(exclude_pid) if exclude_pid is not None else None
+    first_valid = None
+    for win in win_list:
+        try:
+            if int(win.get("kCGWindowLayer", -1)) != 0:
+                continue
+            if float(win.get("kCGWindowAlpha", 1.0)) <= 0.01:
+                continue
+            bounds = win.get("kCGWindowBounds") or {}
+            w = float(bounds.get("Width", 0) or 0)
+            h = float(bounds.get("Height", 0) or 0)
+            if w <= 40 or h <= 40:
+                continue
+            origin = (int(round(float(bounds.get("X", 0)))), int(round(float(bounds.get("Y", 0)))))
+            if first_valid is None:
+                first_valid = origin
+            owner_pid = int(win.get("kCGWindowOwnerPID", -1))
+            if excluded is None or owner_pid != excluded:
+                return origin
+        except (TypeError, ValueError):
+            continue
+    return first_valid
+
+
+def get_macos_foreground_window_origin(run_cmd=subprocess.run, exclude_pid=None, quartz_mod=None):
+    """获取 macOS 当前前台目标应用窗口左上角坐标 (x, y)（优先使用 Quartz Z 序查询，回退 osascript）。"""
+    if quartz_mod is not None or run_cmd is subprocess.run:
+        try:
+            quartz_origin = _query_quartz_window_origin(exclude_pid=exclude_pid, quartz_mod=quartz_mod)
+            if quartz_origin is not None:
+                return quartz_origin
+        except Exception:
+            pass
     if exclude_pid is None:
         script = (
             'tell application "System Events"\n'

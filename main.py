@@ -190,7 +190,18 @@ def main():
     
     print("🎯 程序启动完成，等待用户操作...")
     print("="*60)
-    
+
+    soak_seconds = os.environ.get("MKS_SOAK_RUN_SECONDS", "").strip()
+    if soak_seconds:
+        from core.soak_probe import attach_soak_probe
+        attach_soak_probe(
+            app,
+            window,
+            duration_seconds=float(soak_seconds),
+            interval_seconds=float(os.environ.get("MKS_SOAK_INTERVAL_SECONDS", "30") or 30.0),
+            log_path=os.environ.get("MKS_SOAK_LOG_PATH", ""),
+        )
+
     sys.exit(app.exec_())
 
 if __name__ == "__main__":

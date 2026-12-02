@@ -50,7 +50,18 @@ class PositionPreviewOverlay(QWidget):
             self.half_h * 2,
         )
 
+    def _release_darwin_backing_surface(self):
+        if sys.platform == "darwin" and not getattr(self, "_surface_released", False):
+            self._surface_released = True
+            try:
+                if self.isVisible():
+                    self.resize(1, 1)
+                    self.repaint()
+            except Exception:
+                pass
+
     def closeEvent(self, event):
+        self._release_darwin_backing_surface()
         super().closeEvent(event)
         self.deleteLater()
 
@@ -72,10 +83,16 @@ class PositionPreviewOverlay(QWidget):
                 pass
 
     def paintEvent(self, event):
+        if getattr(self, "_surface_released", False):
+            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
 
         cx, cy = self.half_w, self.half_h
+        if sys.platform == "darwin":
+            local_pt = self.mapFromGlobal(QPoint(self.target_x, self.target_y))
+            if 0 <= local_pt.x() <= self.width() and 0 <= local_pt.y() <= self.height():
+                cx, cy = local_pt.x(), local_pt.y()
 
         # 外圈半透明红色光晕（内圈挖空保持 100% 透明，绝不给指针尖端下的真实画面蒙上红雾）
         painter.setBrush(QColor(255, 59, 48, 48))
@@ -148,6 +165,8 @@ def move_cursor_safely(x, y):
         except Exception:
             pass
     elif sys.platform == "darwin":
+        if os.environ.get("QT_QPA_PLATFORM", "").strip().lower() in ("offscreen", "minimal"):
+            return
         try:
             import Quartz
             Quartz.CGWarpMouseCursorPosition((float(tx), float(ty)))
