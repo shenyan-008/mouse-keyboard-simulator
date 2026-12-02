@@ -198,3 +198,99 @@ def test_mouse_click_then_add_step_clears_previous_selection(app, tmp_path):
     finally:
         win.close()
         win.deleteLater()
+
+
+def test_position_preview_moves_cursor_shows_overlay_and_restores_window(app, tmp_path):
+    """回归 ISSUE-027：点击测试定位应移动指针、弹出穿透准星、不污染未保存脏状态，且遮挡时自动避让并恢复主窗口。"""
+    from PyQt5.QtTest import QTest
+    from gui.step_editor import StepEditorDialog
+
+    win = _make_window(tmp_path)
+    win.setGeometry(100, 100, 960, 640)
+    win.show()
+    try:
+        sm = win.step_manager
+        dp = sm.step_detail_panel
+        sm.load_steps([{
+            "type": "mouse", "action": "左键单击", "x": 1800, "y": 900,
+            "relative_mode": "绝对坐标", "offset_x": 0, "offset_y": 0,
+            "pre_delay": 0.0, "post_delay": 0.0, "enabled": True, "description": "抓点核验",
+        }])
+        sm.step_list.setCurrentRow(0)
+        QTest.qWait(30)
+        assert dp.has_unsaved_changes() is False
+
+        moved_points = []
+        pos_widget = dp.screen_position
+        with patch.object(pos_widget, "_move_cursor_safely", side_effect=lambda x, y: moved_points.append((x, y))):
+            # 1. 不在主窗口遮挡范围内的绝对坐标：不隐藏主窗口，直接移鼠标并显示准星
+            pos_widget.preview_target_position(duration_ms=220)
+            assert moved_points == [(1800, 900)]
+            assert pos_widget._preview_overlay is not None
+            assert pos_widget._preview_overlay.isVisible() is True
+            assert win.isVisible() is True
+            # 点击测试定位绝不应把当前步骤标记为未保存脏状态
+            assert dp.has_unsaved_changes() is False
+            pos_widget._finish_position_preview()
+            assert pos_widget._preview_overlay is None
+
+            # 2. 位于主窗口正下方的坐标：智能短暂避让隐藏主窗口，到期后自动恢复显示
+            inside_pt = win.frameGeometry().center()
+            pos_widget.x_spin.setValue(inside_pt.x())
+            pos_widget.y_spin.setValue(inside_pt.y())
+            dp.apply_changes()
+            moved_points.clear()
+
+            pos_widget.preview_target_position(duration_ms=200)
+            assert moved_points == [(inside_pt.x(), inside_pt.y())]
+            assert pos_widget._preview_hid_window is True
+            assert win.isVisible() is False
+            QTest.qWait(260)
+            assert pos_widget._preview_overlay is None
+            assert win.isVisible() is True
+
+            # 3. 相对屏幕中心坐标解析核验
+            pos_widget.relative_mode_combo.setCurrentText("相对屏幕中心")
+            pos_widget.offset_x_spin.setValue(30)
+            pos_widget.offset_y_spin.setValue(-20)
+            rx, ry = pos_widget.resolve_preview_coordinates()
+            srect = app.desktop().screenGeometry(app.desktop().primaryScreen())
+            assert (rx, ry) == (srect.x() + srect.width() // 2 + 30, srect.y() + srect.height() // 2 - 20)
+
+        # 4. 弹窗编辑器 StepEditorDialog 模态运行期间点击测试定位不得中断 exec_()，且父主窗口一并透明避让
+        from gui.position_preview import PositionPreviewOverlay
+        wide_ov = PositionPreviewOverlay(-3840, -2160)
+        assert 36 + wide_ov._pill_w < wide_ov.half_w
+        wide_ov.close()
+
+        dlg = StepEditorDialog(step_data=sm.get_all_steps()[0], parent=win)
+        assert hasattr(dlg.screen_position, "preview_pos_btn")
+        inside_pt = win.frameGeometry().center()
+        dlg.screen_position.x_spin.setValue(inside_pt.x())
+        dlg.screen_position.y_spin.setValue(inside_pt.y())
+        modal_trace = {}
+
+        def _inside_modal():
+            with patch.object(dlg.screen_position, "_move_cursor_safely", return_value=None):
+                dlg.screen_position.preview_target_position(duration_ms=200)
+                modal_trace["dlg_opacity_during"] = dlg.windowOpacity()
+                modal_trace["win_opacity_during"] = win.windowOpacity()
+                QTimer.singleShot(250, lambda: (
+                    modal_trace.update({
+                        "dlg_opacity_after": dlg.windowOpacity(),
+                        "win_opacity_after": win.windowOpacity(),
+                    }),
+                    dlg.accept(),
+                ))
+
+        from PyQt5.QtCore import QTimer
+        QTimer.singleShot(30, _inside_modal)
+        ret = dlg.exec_()
+        assert ret == dlg.Accepted
+        assert modal_trace["dlg_opacity_during"] == 0.0
+        assert modal_trace["win_opacity_during"] == 0.0
+        assert modal_trace["dlg_opacity_after"] == 1.0
+        assert modal_trace["win_opacity_after"] == 1.0
+    finally:
+        win.close()
+        win.deleteLater()

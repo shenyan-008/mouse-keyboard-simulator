@@ -4,15 +4,21 @@
 屏幕位置选择GUI组件
 """
 
+import os
 import sys
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, 
                            QLabel, QSpinBox, QPushButton, QFormLayout, 
                            QComboBox, QCheckBox, QApplication, QDesktopWidget,
-                           QMessageBox, QFrame, QGridLayout)
-from PyQt5.QtCore import Qt, pyqtSignal, QTimer, QPoint
-from PyQt5.QtGui import QFont, QPainter, QPen, QColor, QCursor, QPixmap
+                           QMessageBox, QFrame, QGridLayout, QDialog)
+from PyQt5.QtCore import Qt, pyqtSignal, QTimer, QPoint, QRect
+from PyQt5.QtGui import QFont, QFontMetrics, QPainter, QPen, QColor, QCursor, QPixmap
 
 from gui.button_styles import apply_button_style
+from gui.position_preview import (
+    PositionPreviewOverlay,
+    move_cursor_safely,
+    query_foreground_window_origin,
+)
 
 class PositionCaptureWidget(QWidget):
     """位置捕获覆盖窗口 - 支持多屏幕"""
@@ -155,6 +161,7 @@ class PositionCaptureWidget(QWidget):
             self.close()
         super().keyPressEvent(event)
 
+
 class ScreenPositionWidget(QWidget):
     """屏幕位置选择组件"""
     
@@ -163,6 +170,10 @@ class ScreenPositionWidget(QWidget):
         self.current_x = 0
         self.current_y = 0
         self.capture_widget = None
+        self._preview_overlay = None
+        self._preview_hid_window = False
+        self._evaded_window_states = []
+        self.destroyed.connect(lambda *_: self._close_preview_overlay_only())
         self.init_ui()
         
         # 连接主题变化信号
@@ -211,11 +222,22 @@ class ScreenPositionWidget(QWidget):
         
         position_layout.addRow("坐标:", coord_layout)
         
-        # 位置捕获按钮
+        # 位置捕获与定位预览按钮（并排布局）
+        action_btn_layout = QHBoxLayout()
+        action_btn_layout.setSpacing(8)
         self.capture_btn = QPushButton("捕获位置")
         apply_button_style(self.capture_btn, 'capture', 'normal')
+        self.capture_btn.setToolTip("全屏拾取鼠标点击处的屏幕坐标（右键或 Esc 取消）")
         self.capture_btn.clicked.connect(self.start_position_capture)
-        position_layout.addRow(self.capture_btn)
+
+        self.preview_pos_btn = QPushButton("🎯 测试定位")
+        apply_button_style(self.preview_pos_btn, 'save', 'normal')
+        self.preview_pos_btn.setToolTip("将鼠标移动到当前设定的位置并高亮显示（仅移动鼠标，绝不点击；若被本窗口遮挡会自动短暂避让）")
+        self.preview_pos_btn.clicked.connect(self.preview_target_position)
+
+        action_btn_layout.addWidget(self.capture_btn)
+        action_btn_layout.addWidget(self.preview_pos_btn)
+        position_layout.addRow(action_btn_layout)
         
         # 当前鼠标位置显示
         self.current_pos_label = QLabel("当前鼠标: (0, 0)")
@@ -283,6 +305,11 @@ class ScreenPositionWidget(QWidget):
         self._capture_timeout_timer = QTimer(self)
         self._capture_timeout_timer.setSingleShot(True)
         self._capture_timeout_timer.timeout.connect(self._on_capture_timeout)
+
+        # 测试定位准星自动收起与窗口恢复定时器
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.timeout.connect(self._finish_position_preview)
         
         # 初始化屏幕信息
         self.update_screen_info()
@@ -382,6 +409,36 @@ class ScreenPositionWidget(QWidget):
             self.x_spin.setValue(center_x)
             self.y_spin.setValue(center_y)
         
+    def _collect_host_windows(self):
+        """收集当前所属顶层窗口（若处于模态 QDialog 中，同时收集背后遮挡屏幕的父主窗口）。"""
+        top_win = self.window()
+        if top_win is None or top_win is self:
+            return []
+        windows = [top_win]
+        if isinstance(top_win, QDialog) and top_win.parentWidget() is not None:
+            parent_win = top_win.parentWidget().window()
+            if parent_win is not None and parent_win not in windows:
+                windows.append(parent_win)
+        return windows
+
+    def _evade_host_windows(self):
+        """安全避让宿主窗口：普通主窗口直接 hide；模态 QDialog 改用透明度置 0 避免终止 exec_() 事件循环。"""
+        if self._evaded_window_states:
+            return True
+        host_windows = [w for w in self._collect_host_windows() if w.isVisible()]
+        if not host_windows:
+            return False
+        top_win = host_windows[0]
+        if isinstance(top_win, QDialog):
+            for w in host_windows:
+                self._evaded_window_states.append((w, "opacity", float(w.windowOpacity())))
+                w.setWindowOpacity(0.0)
+        else:
+            self._evaded_window_states.append((top_win, "hide", None))
+            top_win.hide()
+        QApplication.processEvents()
+        return True
+
     def start_position_capture(self):
         """开始位置捕获"""
         if self.capture_widget:
@@ -392,9 +449,8 @@ class ScreenPositionWidget(QWidget):
         self.capture_widget.cancelled.connect(self.on_capture_cancelled)
         self.capture_widget.show()
         
-        # 临时隐藏主窗口
-        main_window = self.window()
-        main_window.hide()
+        # 临时避让宿主窗口（兼容主窗口与模态编辑弹窗）
+        self._evade_host_windows()
         
         # 设置可取消的超时恢复定时器（防止意外情况）
         self._capture_timeout_timer.start(30000)  # 30秒超时
@@ -428,11 +484,121 @@ class ScreenPositionWidget(QWidget):
         self.restore_main_window()
         
     def restore_main_window(self):
-        """恢复主窗口"""
+        """恢复主窗口或模态弹窗显示状态"""
+        if self._evaded_window_states:
+            states, self._evaded_window_states = list(self._evaded_window_states), []
+            for win_obj, mode, prev_val in reversed(states):
+                try:
+                    if mode == "opacity":
+                        win_obj.setWindowOpacity(1.0 if prev_val is None else prev_val)
+                    else:
+                        win_obj.show()
+                except RuntimeError:
+                    pass
+            top_win = states[0][0]
+            try:
+                top_win.raise_()
+                top_win.activateWindow()
+            except RuntimeError:
+                pass
+            return
+
         main_window = self.window()
-        main_window.show()
-        main_window.raise_()
-        main_window.activateWindow()
+        if main_window is not None:
+            main_window.show()
+            main_window.raise_()
+            main_window.activateWindow()
+
+    _query_foreground_window_origin = staticmethod(query_foreground_window_origin)
+
+    def resolve_preview_coordinates(self, cursor_pos=None, window_origin_getter=None):
+        """根据当前坐标/相对模式计算实际屏幕目标坐标 (x, y)。"""
+        mode = self.relative_mode_combo.currentText()
+        x = int(self.x_spin.value())
+        y = int(self.y_spin.value())
+        offset_x = int(self.offset_x_spin.value())
+        offset_y = int(self.offset_y_spin.value())
+
+        if mode in ("", "绝对坐标", None):
+            return x, y
+        if mode == "相对屏幕中心":
+            desktop = QApplication.desktop()
+            selected_screen = self.screen_combo.itemData(self.screen_combo.currentIndex())
+            idx = selected_screen if (selected_screen is not None and selected_screen >= 0) else desktop.primaryScreen()
+            srect = desktop.screenGeometry(idx)
+            cx = srect.x() + srect.width() // 2
+            cy = srect.y() + srect.height() // 2
+            return cx + offset_x, cy + offset_y
+        if mode == "相对当前位置":
+            pos = cursor_pos if cursor_pos is not None else QCursor.pos()
+            return int(pos.x()) + offset_x, int(pos.y()) + offset_y
+        if mode == "相对窗口":
+            getter = window_origin_getter or self._query_foreground_window_origin
+            wx, wy = getter()
+            return int(wx) + offset_x, int(wy) + offset_y
+        return x, y
+
+    _move_cursor_safely = staticmethod(move_cursor_safely)
+
+    def _close_preview_overlay_only(self):
+        if self._preview_overlay is not None:
+            overlay, self._preview_overlay = self._preview_overlay, None
+            try:
+                overlay.close()
+                overlay.deleteLater()
+            except RuntimeError:
+                pass
+
+    def _finish_position_preview(self):
+        """结束测试定位：关闭准星提示框，并在曾避让隐藏宿主窗口时自动恢复。"""
+        self._preview_timer.stop()
+        self._close_preview_overlay_only()
+        if self._preview_hid_window or self._evaded_window_states:
+            self._preview_hid_window = False
+            self.restore_main_window()
+
+    def preview_target_position(self, checked=False, duration_ms=1250):
+        """移动鼠标到目标位置并显示醒目红圈准星；若被当前窗口遮挡则智能短暂避让。"""
+        del checked  # 兼容 QPushButton.clicked(bool) 默认信号参数
+        self._preview_timer.stop()
+        self._close_preview_overlay_only()
+
+        host_windows = [w for w in self._collect_host_windows() if w.isVisible()]
+        initial_cursor = QCursor.pos()
+        mode = self.relative_mode_combo.currentText()
+
+        def _show_at(tx, ty):
+            self._move_cursor_safely(tx, ty)
+            self._preview_overlay = PositionPreviewOverlay(tx, ty)
+            self._preview_overlay.show()
+            self.current_pos_label.setText(f"🎯 测试定位: ({tx}, {ty})")
+            self._preview_timer.start(max(200, int(duration_ms)))
+
+        if mode == "相对窗口":
+            if host_windows and not self._preview_hid_window:
+                self._preview_hid_window = self._evade_host_windows()
+
+            def _delayed_window_resolve():
+                try:
+                    tx, ty = self.resolve_preview_coordinates(cursor_pos=initial_cursor)
+                except Exception as exc:
+                    self._finish_position_preview()
+                    QMessageBox.warning(self, "定位预览提示", f"无法计算相对窗口坐标：\n{exc}")
+                    return
+                _show_at(tx, ty)
+
+            QTimer.singleShot(120 if self._preview_hid_window else 0, _delayed_window_resolve)
+            return
+
+        tx, ty = self.resolve_preview_coordinates(cursor_pos=initial_cursor)
+        occluded = any(
+            w.frameGeometry().adjusted(-32, -32, 32, 32).contains(QPoint(tx, ty))
+            for w in host_windows
+        )
+        if occluded and not self._preview_hid_window:
+            self._preview_hid_window = self._evade_host_windows()
+
+        _show_at(tx, ty)
         
     def set_relative_position(self, x_factor, y_factor):
         """设置相对位置 - 支持多屏幕"""
