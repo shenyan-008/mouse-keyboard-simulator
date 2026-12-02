@@ -20,19 +20,26 @@ except Exception:
 
 
 def pytest_sessionfinish(session, exitstatus):
-    """测试会话结束但解释器尚未销毁模块前，有序关闭残留顶层窗口并清空延迟删除事件。"""
+    """测试会话结束进入解释器退出前，解除全局单例 QApplication/ThemeManager 的 Python 析构所有权，
+    防止 CPython 3.11 finalize_modules 按字典序无序调用 ~QApplication 导致 macOS arm64 SIGSEGV (139)。
+    """
     try:
-        from PyQt5.QtCore import QEvent
+        from PyQt5 import sip
         from PyQt5.QtWidgets import QApplication
+        if hasattr(sip, "setdestroyonexit"):
+            sip.setdestroyonexit(False)
         app = QApplication.instance()
-        if app is not None:
+        if app is not None and hasattr(sip, "transferto"):
             for w in list(app.topLevelWidgets()):
                 try:
-                    w.close()
-                    w.deleteLater()
+                    w.hide()
+                    sip.transferto(w, None)
                 except Exception:
                     pass
-            app.sendPostedEvents(None, QEvent.DeferredDelete)
-            app.processEvents()
+            sip.transferto(app, None)
+        if "gui.theme_manager" in sys.modules and hasattr(sip, "transferto"):
+            tm = getattr(sys.modules["gui.theme_manager"], "theme_manager", None)
+            if tm is not None:
+                sip.transferto(tm, None)
     except Exception:
         pass
