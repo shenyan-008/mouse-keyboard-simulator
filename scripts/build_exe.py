@@ -100,6 +100,7 @@ def main(argv=None):
         "--version-file", str(version_file),
         "--distpath", str(outdir),
         "--workpath", str(work),
+        "--specpath", str(work),
         str(PROJECT / "main.py"),
     ]
     print("BUILD_VERSION", APP_VERSION)

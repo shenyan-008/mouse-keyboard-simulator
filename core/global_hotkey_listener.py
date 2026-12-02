@@ -1,4 +1,5 @@
 """线程安全的可配置全局快捷键；只负责派发控制动作。"""
+import os
 import threading
 from PyQt5.QtCore import QObject, pyqtSignal
 from core.shortcut_manager import (
@@ -70,6 +71,46 @@ class GlobalHotkeyListener(QObject):
         vk = getattr(key, "vk", None)
         return ("name", name) if name else ("vk", vk) if vk is not None else ("key", str(key))
 
+    def _is_modifier_physically_down(self, mod_token):
+        """在 Windows 真实监听态下通过 GetAsyncKeyState 核验修饰键是否仍处于物理按下状态。
+
+        非真实监听态（如单元测试直接调用 handle_key_press）默认返回 True 以保留合成按键行为。
+        """
+        if not (os.name == "nt" and self.is_running and self.listener is not None):
+            return True
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            vk_groups = {
+                "CTRL": (0x11, 0xA2, 0xA3),
+                "ALT": (0x12, 0xA4, 0xA5),
+                "SHIFT": (0x10, 0xA0, 0xA1),
+                "META": (0x5B, 0x5C),
+            }
+            vks = vk_groups.get(mod_token, ())
+            if not vks:
+                return True
+            return any(bool(user32.GetAsyncKeyState(vk) & 0x8000) for vk in vks)
+        except Exception:
+            return True
+
+    def _prune_ghost_modifiers_unlocked(self):
+        """清理因锁屏/UAC/切窗丢失 KeyUp 事件而残留在 _pressed 中的幽灵修饰键。"""
+        stale_keys = [
+            ident for ident, tok in list(self._pressed.items())
+            if tok in MODIFIERS and not self._is_modifier_physically_down(tok)
+        ]
+        for ident in stale_keys:
+            self._pressed.pop(ident, None)
+
+    def _emit_action_unlocked(self, action):
+        self.action_requested.emit(action, self.revision)
+        self.shortcut_triggered.emit(action)
+        getattr(self, {
+            "start": "f5_pressed", "stop": "f6_pressed",
+            "pause": "f7_pressed", "emergency_stop": "escape_pressed",
+        }[action]).emit()
+
     def handle_key_press(self, key, injected=False):
         try:
             token = key_to_token(key)
@@ -77,26 +118,31 @@ class GlobalHotkeyListener(QObject):
             return
         identity = self._identity(key)
         with self._shortcut_lock:
+            if token not in MODIFIERS:
+                self._prune_ghost_modifiers_unlocked()
             if identity in self._pressed:
                 return
             self._pressed[identity] = token
             pressed = set(self._pressed.values())
             if token in MODIFIERS:
                 return
+            active_mods = pressed & MODIFIERS
             for action, shortcut in self._shortcuts.items():
                 if not self._events_enabled and action not in self._allowed:
                     continue
                 chord = shortcut_tokens(shortcut)
-                if token != chord[-1] or pressed & MODIFIERS != set(chord[:-1]):
+                if token != chord[-1] or active_mods != set(chord[:-1]):
                     continue
                 # 在锁内标记和派发；Qt 主线程再次用 revision 丢弃已过期的排队事件。
-                self.action_requested.emit(action, self.revision)
-                self.shortcut_triggered.emit(action)
-                getattr(self, {
-                    "start": "f5_pressed", "stop": "f6_pressed",
-                    "pause": "f7_pressed", "emergency_stop": "escape_pressed",
-                }[action]).emit()
-                break
+                self._emit_action_unlocked(action)
+                return
+
+            # 兜底安全阀：若单键 emergency_stop（如 Esc）在步骤按住修饰键期间被按下，且未命中其他精确组合键，无条件触发急停
+            em_shortcut = self._shortcuts.get("emergency_stop")
+            if em_shortcut and (self._events_enabled or "emergency_stop" in self._allowed):
+                em_chord = shortcut_tokens(em_shortcut)
+                if len(em_chord) == 1 and token == em_chord[0]:
+                    self._emit_action_unlocked("emergency_stop")
 
     def handle_key_release(self, key, injected=False):
         with self._shortcut_lock:

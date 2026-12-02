@@ -37,6 +37,7 @@ class StepManagerWidget(StepManagerStylesMixin, StepManagerListsMixin, QWidget):
         self._restoring_snapshot = False
         self._drag_snapshot = None
         self._suspend_config_writes = False
+        self._highlighted_step_row = -1
         self.init_ui()
         self.connect_theme_signals()
         self.setup_shortcuts()
@@ -574,19 +575,30 @@ class StepManagerWidget(StepManagerStylesMixin, StepManagerListsMixin, QWidget):
         self.step_list.selectAll()
 
     def highlight_executing_step(self, step_index):
-        for i in range(self.step_list.count()):
-            item = self.step_list.item(i)
-            if isinstance(item, StepItem):
-                item.set_execution_highlight(False)
+        if self._highlighted_step_row == step_index and 0 <= step_index < self.step_list.count():
+            cur_item = self.step_list.item(step_index)
+            if isinstance(cur_item, StepItem) and getattr(cur_item, "is_executing", False):
+                return
+        if 0 <= self._highlighted_step_row < self.step_list.count():
+            prev_item = self.step_list.item(self._highlighted_step_row)
+            if isinstance(prev_item, StepItem):
+                prev_item.set_execution_highlight(False)
+        self._highlighted_step_row = -1
         if 0 <= step_index < self.step_list.count():
             item = self.step_list.item(step_index)
             if isinstance(item, StepItem):
                 item.set_execution_highlight(True)
+                self._highlighted_step_row = step_index
 
     def clear_execution_highlight(self):
+        if 0 <= self._highlighted_step_row < self.step_list.count():
+            prev_item = self.step_list.item(self._highlighted_step_row)
+            if isinstance(prev_item, StepItem):
+                prev_item.set_execution_highlight(False)
+        self._highlighted_step_row = -1
         for i in range(self.step_list.count()):
             item = self.step_list.item(i)
-            if isinstance(item, StepItem):
+            if isinstance(item, StepItem) and getattr(item, "is_executing", False):
                 item.set_execution_highlight(False)
 
     def refresh_all_step_colors(self):

@@ -1,8 +1,11 @@
 """自动化执行引擎核心"""
 
+import itertools
+import os
 import sys
 import time
 import threading
+from collections import OrderedDict, deque
 from contextlib import contextmanager
 from copy import deepcopy
 from time import monotonic as _monotonic
@@ -73,6 +76,10 @@ class AutomationEngine(
     countdown_stopped = pyqtSignal()
     next_operation_preview = pyqtSignal(str)
 
+    MAX_RETAINED_RESULTS = 500
+    MAX_PROBLEM_GROUPS = 200
+    UI_SIGNAL_MIN_INTERVAL = 0.033  # 高频长跑时最多约 30Hz 刷新 UI，防止事件队列洪泛
+
     def __init__(self):
         super().__init__()
         self.steps = []
@@ -80,6 +87,7 @@ class AutomationEngine(
         self.is_paused = False
         self.current_step = 0
         self.loop_count = 1
+        self.infinite_loop = False
         self.current_loop = 0
         self.delay_between_actions = 0.1
         self.execution_thread = None
@@ -90,9 +98,12 @@ class AutomationEngine(
         self._cancel_event = threading.Event()
         self._stop_requested = False
         self.last_execution_status = "idle"
-        self.execution_results = []
+        self.execution_results = deque(maxlen=self.MAX_RETAINED_RESULTS)
+        self.total_executed_steps = 0
         self.loop_execution_enabled = False
         self.loop_problems = []
+        self._loop_problem_groups = OrderedDict()
+        self.total_loop_problems = 0
         self._held_mouse_buttons = []
 
         self.available_libraries = self._detect_libraries()
@@ -150,6 +161,7 @@ class AutomationEngine(
 
     def set_loop_count(self, count):
         """设置循环次数"""
+        self.infinite_loop = False
         self.loop_count = max(1, count)
 
     def set_delay(self, delay):
@@ -169,17 +181,20 @@ class AutomationEngine(
         self.loop_execution_enabled = bool(settings.get("loop_execution", False))
         if self.loop_execution_enabled:
             if settings.get("infinite_loop", False):
+                self.infinite_loop = True
                 self.loop_count = 999999
             else:
+                self.infinite_loop = False
                 self.loop_count = max(1, int(settings.get("loop_count", 10)))
         else:
+            self.infinite_loop = False
             self.loop_count = 1
 
         self.loop_interval = max(0.0, float(settings.get("loop_interval", 1.0) or 0.0))
         speed = float(settings.get("speed_factor", 1.0) or 1.0)
         self.speed_factor = speed if speed > 0 else 1.0
 
-        loop_text = "无限次" if self.loop_count >= 999999 else f"{self.loop_count}次"
+        loop_text = "无限次" if (self.infinite_loop or self.loop_count >= 999999) else f"{self.loop_count}次"
         print(f"📋 应用执行设置: 循环{loop_text}, 间隔{self.loop_interval}秒, 速度{self.speed_factor}x")
 
     def start_execution(self):
@@ -200,8 +215,11 @@ class AutomationEngine(
 
             self._cancel_event.clear()
             self._stop_requested = False
-            self.execution_results = []
+            self.execution_results = deque(maxlen=self.MAX_RETAINED_RESULTS)
+            self.total_executed_steps = 0
+            self._loop_problem_groups = OrderedDict()
             self.loop_problems = []
+            self.total_loop_problems = 0
             self.last_execution_status = "running"
             self.is_running = True
             self.is_paused = False
@@ -301,30 +319,88 @@ class AutomationEngine(
             return True
         return self._wait_interruptible(seconds)
 
+    def _record_loop_problem(self, loop, step_index, result):
+        """以 O(1) 有界分组聚合记录循环执行期间的问题，杜绝长跑内存增长。"""
+        self.total_loop_problems += 1
+        err_type = result.get("error_type", "")
+        err_msg = result.get("error_message", "")
+        key = (step_index, err_type, err_msg)
+        entry = self._loop_problem_groups.get(key)
+        if entry is None:
+            if len(self._loop_problem_groups) >= self.MAX_PROBLEM_GROUPS:
+                overflow_key = (-1, "Overflow", "更多不同错误已省略")
+                entry = self._loop_problem_groups.get(overflow_key)
+                if entry is None:
+                    entry = {
+                        "loop": loop,
+                        "first_loop": loop,
+                        "last_loop": loop,
+                        "count": 0,
+                        "step_index": step_index,
+                        "description": "其余不同错误汇总",
+                        "error_type": "Overflow",
+                        "error_message": "错误种类超过上限，已合并计数",
+                    }
+                    self._loop_problem_groups[overflow_key] = entry
+                    self.loop_problems.append(entry)
+            else:
+                entry = {
+                    "loop": loop,
+                    "first_loop": loop,
+                    "last_loop": loop,
+                    "count": 0,
+                    "step_index": step_index,
+                    "description": result["description"],
+                    "error_type": err_type,
+                    "error_message": err_msg,
+                }
+                self._loop_problem_groups[key] = entry
+                self.loop_problems.append(entry)
+        entry["count"] += 1
+        entry["last_loop"] = loop
+
     def _execute_steps(self):
-        """执行步骤的主循环"""
+        """执行步骤的主循环（恒定 O(1) 内存、真无限循环、高频 UI 刷新节流）。"""
         execution_status = "completed"
+        last_ui_emit_ts = 0.0
+        total_steps_count = len(self.steps)
+        enabled_steps = [
+            (step_index, step)
+            for step_index, step in enumerate(self.steps)
+            if step.get("enabled", True)
+        ]
+        for step_index, step in enumerate(self.steps):
+            if not step.get("enabled", True):
+                print(f"🔇 跳过禁用的步骤 {step_index + 1}: {step.get('description', '未知操作')}")
+
+        loop_iter = itertools.count(0) if self.infinite_loop else range(self.loop_count)
+        signal_total_loops = -1 if self.infinite_loop else self.loop_count
+
         try:
-            for loop in range(self.loop_count):
+            for loop in loop_iter:
                 self._checkpoint()
 
                 self.current_loop = loop
-                enabled_steps = []
-                for step_index, step in enumerate(self.steps):
-                    if step.get("enabled", True):
-                        enabled_steps.append((step_index, step))
-                    else:
-                        print(f"🔇 跳过禁用的步骤 {step_index + 1}: {step.get('description', '未知操作')}")
+                is_final_loop = (not self.infinite_loop) and (loop == self.loop_count - 1)
 
-                for step_index, step in enabled_steps:
+                for pos_idx, (step_index, step) in enumerate(enabled_steps):
                     self._checkpoint()
 
                     self.current_step = step_index
-                    self.progress_updated.emit(step_index, len(self.steps))
-                    self.loop_progress_updated.emit(loop, self.loop_count)
-                    self.step_started.emit(step_index, step)
+                    now_ts = _monotonic()
+                    is_final_step = is_final_loop and (pos_idx == len(enabled_steps) - 1)
+                    emit_ui = (
+                        self.total_executed_steps < 50
+                        or is_final_step
+                        or (now_ts - last_ui_emit_ts) >= self.UI_SIGNAL_MIN_INTERVAL
+                    )
+                    if emit_ui:
+                        last_ui_emit_ts = now_ts
+                        self.progress_updated.emit(step_index, total_steps_count)
+                        self.loop_progress_updated.emit(min(loop, 2_000_000_000), signal_total_loops)
+                        self.step_started.emit(step_index, step)
+                        print(f"🎯 执行步骤 {step_index + 1}/{total_steps_count}: {step.get('description', '未知操作')}")
 
-                    print(f"🎯 执行步骤 {step_index + 1}/{len(self.steps)}: {step.get('description', '未知操作')}")
                     started_at = _monotonic()
                     try:
                         result_status = self._execute_single_step(step, loop)
@@ -337,26 +413,25 @@ class AutomationEngine(
                         result = self._make_step_result(
                             step_index, step, "failed", started_at, exc)
 
+                    self.total_executed_steps += 1
                     self.execution_results.append(result)
-                    self.step_result.emit(step_index, result)
+                    if emit_ui or result["status"] in ("cancelled", "failed"):
+                        self.step_result.emit(step_index, result)
                     if result["status"] == "success":
-                        self.step_executed.emit(step_index, step)
-                        print(f"✅ 步骤 {step_index + 1} 执行完成")
+                        if emit_ui:
+                            self.step_executed.emit(step_index, step)
+                            print(f"✅ 步骤 {step_index + 1} 执行完成")
                     elif result["status"] == "skipped":
-                        print(f"⏭️ 步骤 {step_index + 1} 已跳过")
+                        if emit_ui:
+                            print(f"⏭️ 步骤 {step_index + 1} 已跳过")
                     elif result["status"] == "cancelled":
                         execution_status = "cancelled"
                         break
                     else:
                         if self.loop_execution_enabled:
-                            self.loop_problems.append({
-                                "loop": loop,
-                                "step_index": step_index,
-                                "description": result["description"],
-                                "error_type": result.get("error_type", ""),
-                                "error_message": result.get("error_message", ""),
-                            })
-                            print(f"⚠️ 第 {loop + 1} 轮 步骤 {step_index + 1} 失败，已忽略并继续: {result.get('error_message', '')}")
+                            self._record_loop_problem(loop, step_index, result)
+                            if emit_ui:
+                                print(f"⚠️ 第 {loop + 1} 轮 步骤 {step_index + 1} 失败，已忽略并继续: {result.get('error_message', '')}")
                         else:
                             execution_status = "failed"
                             self.execution_error.emit(result["error_message"])
@@ -369,7 +444,8 @@ class AutomationEngine(
                 if execution_status != "completed":
                     break
 
-                if loop < self.loop_count - 1 and self.loop_interval > 0:
+                has_more_loops = self.infinite_loop or (loop < self.loop_count - 1)
+                if has_more_loops and self.loop_interval > 0:
                     adjusted_interval = self.loop_interval / self._effective_speed()
                     self.countdown_started.emit(adjusted_interval)
 
@@ -391,6 +467,7 @@ class AutomationEngine(
             self._report_loop_problems_if_any(execution_status)
             self.execution_summary.emit({
                 "status": execution_status,
+                "total_executed_steps": self.total_executed_steps,
                 "results": list(self.execution_results),
             })
             self.execution_finished.emit()
@@ -411,22 +488,32 @@ class AutomationEngine(
         """按“步骤 + 错误”分组，汇总所有问题及出现次数与轮次范围。"""
         grouped = {}
         order = []
+        total_count = 0
         for item in self.loop_problems:
-            key = (item["step_index"], item["error_type"], item["error_message"])
+            key = (item["step_index"], item.get("error_type", ""), item.get("error_message", ""))
+            item_count = int(item.get("count", 1) or 1)
+            first_loop = int(item.get("first_loop", item.get("loop", 0)))
+            last_loop = int(item.get("last_loop", item.get("loop", first_loop)))
+            total_count += item_count
             entry = grouped.get(key)
             if entry is None:
                 entry = {
-                    "count": 0,
-                    "first_loop": item["loop"],
-                    "last_loop": item["loop"],
+                    "count": item_count,
+                    "first_loop": first_loop,
+                    "last_loop": last_loop,
                     "description": item["description"],
                 }
                 grouped[key] = entry
                 order.append(key)
-            entry["count"] += 1
-            entry["last_loop"] = item["loop"]
+            else:
+                entry["count"] += item_count
+                entry["first_loop"] = min(entry["first_loop"], first_loop)
+                entry["last_loop"] = max(entry["last_loop"], last_loop)
 
-        lines = [f"{headline}：共 {len(self.loop_problems)} 次问题。"]
+        if self.total_loop_problems > total_count:
+            total_count = self.total_loop_problems
+
+        lines = [f"{headline}：共 {total_count} 次问题。"]
         for index, key in enumerate(order, 1):
             entry = grouped[key]
             if entry["first_loop"] == entry["last_loop"]:
@@ -521,28 +608,9 @@ class AutomationEngine(
         raise RuntimeError("无法获取当前鼠标位置")
 
     def _get_foreground_window_origin(self):
-        """获取当前前台活动窗口左上角坐标。"""
-        if sys.platform == "darwin":
-            from core.platform_macos import get_macos_foreground_window_origin
-            return get_macos_foreground_window_origin()
-        try:
-            import ctypes
-            class _RECT(ctypes.Structure):
-                _fields_ = [
-                    ("left", ctypes.c_long), ("top", ctypes.c_long),
-                    ("right", ctypes.c_long), ("bottom", ctypes.c_long),
-                ]
-            hwnd = ctypes.windll.user32.GetForegroundWindow()
-            if not hwnd:
-                raise RuntimeError("当前没有活动窗口")
-            rect = _RECT()
-            if not ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-                raise RuntimeError("无法读取当前活动窗口坐标")
-            return int(rect.left), int(rect.top)
-        except RuntimeError:
-            raise
-        except Exception as exc:
-            raise RuntimeError(f"获取活动窗口位置失败: {exc}") from exc
+        """获取当前目标活动窗口左上角坐标（若前台为本程序自身窗口，自动匹配下层外部可见窗口）。"""
+        from core.window_locator import get_target_window_origin
+        return get_target_window_origin(prefer_external_to_pid=os.getpid())
 
     def _resolve_mouse_position(self, step, loop_iteration):
         """解析鼠标目标坐标（支持绝对坐标、相对屏幕中心、相对当前位置、相对窗口与循环步进）。"""

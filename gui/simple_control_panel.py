@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """左侧执行控制面板。"""
 
+import time
+
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QPushButton, QLabel, QFormLayout, QSpinBox, QDoubleSpinBox, QCheckBox, QProgressBar, QTextEdit, QSizePolicy, QGridLayout, QFrame
 from PyQt5.QtCore import Qt, pyqtSignal, QTimer
 from PyQt5.QtGui import QFont
@@ -18,8 +20,10 @@ class SimpleControlPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.countdown_timer = QTimer(self)
-        self.countdown_remaining = 0
-        self.countdown_total = 0
+        self.countdown_timer.setTimerType(Qt.PreciseTimer)
+        self.countdown_remaining = 0.0
+        self.countdown_total = 0.0
+        self._countdown_last_tick = None
         self._countdown_paused = False
         self.init_ui()
         self.countdown_timer.timeout.connect(self.update_countdown)
@@ -229,9 +233,10 @@ class SimpleControlPanel(QWidget):
         self.total_steps_label.setText(str(total_steps))
 
     def update_loop_progress(self, current_loop, total_loops):
-        display_current = current_loop + 1 if current_loop >= 0 and total_loops > 0 else 0
+        is_inf = (total_loops < 0 or total_loops >= 999999)
+        display_current = current_loop + 1 if current_loop >= 0 and (is_inf or total_loops > 0) else 0
         self.current_loop_label.setText(str(display_current))
-        self.total_loops_label.setText("∞" if total_loops >= 999999 else str(total_loops))
+        self.total_loops_label.setText("∞" if is_inf else str(total_loops))
 
     def get_execution_settings(self):
         return {
@@ -246,38 +251,54 @@ class SimpleControlPanel(QWidget):
         if duration_seconds <= 0:
             return
         self._countdown_paused = False
-        self.countdown_total = duration_seconds
-        self.countdown_remaining = duration_seconds
+        self.countdown_total = float(duration_seconds)
+        self.countdown_remaining = float(duration_seconds)
+        self._countdown_last_tick = time.monotonic()
         self.countdown_group.show()
-        self.countdown_progress.setRange(0, int(duration_seconds * 10))
-        self.countdown_progress.setValue(int(duration_seconds * 10))
-        self.countdown_timer.start(100)
+        self.countdown_progress.setRange(0, 1000)
+        self.countdown_progress.setValue(1000)
+        self._refresh_countdown_widgets()
+        self.countdown_timer.start(50)
 
     def pause_countdown(self):
         if self.countdown_timer.isActive():
+            if self._countdown_last_tick is not None:
+                now = time.monotonic()
+                self.countdown_remaining = max(0.0, self.countdown_remaining - max(0.0, now - self._countdown_last_tick))
+                self._countdown_last_tick = None
             self._countdown_paused = True
             self.countdown_timer.stop()
+            self._refresh_countdown_widgets()
 
     def resume_countdown(self):
         if self._countdown_paused and self.countdown_remaining > 0:
             self._countdown_paused = False
-            self.countdown_timer.start(100)
+            self._countdown_last_tick = time.monotonic()
+            self.countdown_timer.start(50)
 
     def stop_countdown(self):
         self._countdown_paused = False
+        self._countdown_last_tick = None
         self.countdown_timer.stop()
         self.countdown_group.hide()
-        self.countdown_remaining = 0
+        self.countdown_remaining = 0.0
 
-    def update_countdown(self):
-        if self.countdown_remaining <= 0:
-            self.stop_countdown()
-            return
+    def _refresh_countdown_widgets(self):
         minutes = int(self.countdown_remaining // 60)
         seconds = self.countdown_remaining % 60
         self.countdown_label.setText(f"{minutes:02d}:{seconds:05.2f}" if minutes > 0 else f"{seconds:.1f}s")
-        self.countdown_progress.setValue(int(self.countdown_remaining * 10))
-        self.countdown_remaining -= 0.1
+        ratio = (self.countdown_remaining / self.countdown_total) if self.countdown_total > 0 else 0.0
+        self.countdown_progress.setValue(max(0, min(1000, int(round(ratio * 1000)))))
+
+    def update_countdown(self):
+        if self._countdown_last_tick is not None:
+            now = time.monotonic()
+            self.countdown_remaining = max(0.0, self.countdown_remaining - max(0.0, now - self._countdown_last_tick))
+            self._countdown_last_tick = now
+        if self.countdown_remaining <= 0:
+            self.stop_countdown()
+            return
+        self._refresh_countdown_widgets()
 
     def show_next_operation(self, operation_text):
         if operation_text:

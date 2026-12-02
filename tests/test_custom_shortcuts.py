@@ -311,3 +311,29 @@ def test_uppercase_increment_is_checked_for_shift_chord():
                 "enabled": True, "type": "letter", "case": "upper",
                 "range_min": 65, "range_max": 90}}}}
     assert validate_shortcuts(mapping(start="Shift+B"), [step], 2)[1]
+
+
+
+def test_ghost_stuck_modifier_pruned_and_esc_always_stops():
+    """回归 ISSUE-029：丢失修饰键 KeyUp 后自动清理幽灵修饰键，且按住修饰键时单键 Esc 急停不失效。"""
+    from core.global_hotkey_listener import GlobalHotkeyListener
+
+    listener = GlobalHotkeyListener()
+    fired = []
+    listener.shortcut_triggered.connect(fired.append)
+
+    # 1. 模拟锁屏/切窗丢失了 Ctrl 的 KeyUp（物理上 Ctrl 已松开）
+    listener._pressed[("name", "ctrl_l")] = "CTRL"
+    with patch.object(listener, "_is_modifier_physically_down", return_value=False):
+        listener.handle_key_press(key("f6"))
+        listener.handle_key_release(key("f6"))
+    assert fired == ["stop"]
+    assert "CTRL" not in listener.current_pressed_keys
+
+    # 2. 模拟步骤执行中真实按住 Shift，用户拍下 Esc 紧急停止
+    fired.clear()
+    listener._pressed[("name", "shift")] = "SHIFT"
+    with patch.object(listener, "_is_modifier_physically_down", return_value=True):
+        listener.handle_key_press(key("esc"))
+        listener.handle_key_release(key("esc"))
+    assert fired == ["emergency_stop"]

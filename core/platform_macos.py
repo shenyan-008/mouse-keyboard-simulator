@@ -155,15 +155,30 @@ def get_macos_screen_center():
     raise RuntimeError("无法获取 macOS 主屏幕尺寸")
 
 
-def get_macos_foreground_window_origin(run_cmd=subprocess.run):
-    """获取 macOS 当前前台应用窗口左上角坐标 (x, y)。"""
-    script = (
-        'tell application "System Events"\n'
-        "  set frontApp to first application process whose frontmost is true\n"
-        "  set winPos to position of front window of frontApp\n"
-        '  return (item 1 of winPos as string) & "," & (item 2 of winPos as string)\n'
-        "end tell"
-    )
+def get_macos_foreground_window_origin(run_cmd=subprocess.run, exclude_pid=None):
+    """获取 macOS 当前前台目标应用窗口左上角坐标 (x, y)。"""
+    if exclude_pid is None:
+        script = (
+            'tell application "System Events"\n'
+            "  set frontApp to first application process whose frontmost is true\n"
+            "  set winPos to position of front window of frontApp\n"
+            '  return (item 1 of winPos as string) & "," & (item 2 of winPos as string)\n'
+            "end tell"
+        )
+    else:
+        pid_int = int(exclude_pid)
+        script = (
+            'tell application "System Events"\n'
+            "  set targetApp to first application process whose frontmost is true\n"
+            f"  if (unix id of targetApp) is {pid_int} then\n"
+            "    try\n"
+            f"      set targetApp to first application process whose visible is true and (unix id) is not {pid_int} and (count of windows) > 0\n"
+            "    end try\n"
+            "  end if\n"
+            "  set winPos to position of front window of targetApp\n"
+            '  return (item 1 of winPos as string) & "," & (item 2 of winPos as string)\n'
+            "end tell"
+        )
     try:
         proc = run_cmd(
             ["osascript", "-e", script],

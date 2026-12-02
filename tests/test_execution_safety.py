@@ -198,3 +198,49 @@ def test_win32_releases_pressed_key_when_cancelled(engine):
                 ["ctrl"], [True], "同时按下", 0.0, 0.0)
 
     assert calls == [17, 17]
+
+
+
+def test_long_run_bounded_results_and_aggregated_loop_problems(engine):
+    """回归 ISSUE-029：万步级循环下 execution_results 与 loop_problems 必须保持 O(1) 有界内存且精确汇总总次数。"""
+    from PyQt5.QtCore import Qt
+
+    errors_emitted = []
+    summaries = []
+    engine.execution_error.connect(errors_emitted.append, Qt.DirectConnection)
+    engine.execution_summary.connect(summaries.append, Qt.DirectConnection)
+    engine.set_delay(0.0)
+    engine.set_execution_settings({
+        "loop_execution": True,
+        "infinite_loop": False,
+        "loop_count": 1200,
+        "loop_interval": 0.0,
+        "speed_factor": 10.0,
+    })
+    engine.set_steps([
+        {"type": "delay", "duration": 0.0, "enabled": True, "description": "快步"},
+        {"type": "unknown_bad_type", "enabled": True, "description": "坏步骤"},
+    ])
+    with patch("builtins.print", lambda *a, **k: None):
+        assert engine.start_execution() is True
+        join_engine(engine, timeout=5.0)
+
+    assert engine.total_executed_steps == 2400
+    assert len(engine.execution_results) == engine.MAX_RETAINED_RESULTS
+    assert len(engine.loop_problems) == 1
+    assert engine.total_loop_problems == 1200
+    assert summaries and summaries[0]["total_executed_steps"] == 2400
+    assert errors_emitted and "共 1200 次问题" in errors_emitted[0]
+    assert "第 1–1200 轮，失败 1200 次" in errors_emitted[0]
+
+
+def test_true_infinite_loop_not_capped_at_999999(engine):
+    """回归 ISSUE-029：勾选无限循环时启用真无限模式而非硬编码终止上限。"""
+    engine.set_execution_settings({
+        "loop_execution": True,
+        "infinite_loop": True,
+        "loop_count": 5,
+        "loop_interval": 0.0,
+        "speed_factor": 1.0,
+    })
+    assert engine.infinite_loop is True

@@ -124,83 +124,9 @@ class PositionPreviewOverlay(QWidget):
 
 
 def query_foreground_window_origin():
-    """读取当前系统活动目标窗口左上角坐标（若前台仍为本进程透明模态窗，自动向下查找首个外部可见窗口）。"""
-    if sys.platform == "darwin":
-        from core.platform_macos import get_macos_foreground_window_origin
-        return get_macos_foreground_window_origin()
-    if os.name == "nt":
-        import ctypes
-
-        class _RECT(ctypes.Structure):
-            _fields_ = [
-                ("left", ctypes.c_long), ("top", ctypes.c_long),
-                ("right", ctypes.c_long), ("bottom", ctypes.c_long),
-            ]
-
-        user32 = ctypes.windll.user32
-        own_pid = os.getpid()
-        hwnd = user32.GetForegroundWindow()
-
-        def _hwnd_pid(h):
-            pid = ctypes.c_ulong(0)
-            user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
-            return int(pid.value)
-
-        if not hwnd or _hwnd_pid(hwnd) == own_pid:
-            gw_hwndnext = 2
-            gwl_exstyle = -20
-            ws_ex_toolwindow = 0x00000080
-            ws_ex_noactivate = 0x08000000
-            dwmwa_cloaked = 14
-            shell_classes = {
-                "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
-                "Progman", "WorkerW", "IME", "MSCTFIME UI",
-            }
-            dwmapi = getattr(ctypes.windll, "dwmapi", None)
-
-            def _is_cloaked(h):
-                if dwmapi is None:
-                    return False
-                cloaked = ctypes.c_int(0)
-                hr = dwmapi.DwmGetWindowAttribute(
-                    h, dwmwa_cloaked, ctypes.byref(cloaked), ctypes.sizeof(cloaked)
-                )
-                return hr == 0 and cloaked.value != 0
-
-            def _class_name(h):
-                buf = ctypes.create_unicode_buffer(128)
-                user32.GetClassNameW(h, buf, 128)
-                return buf.value
-
-            cur = user32.GetTopWindow(None)
-            while cur:
-                if (
-                    user32.IsWindowVisible(cur)
-                    and not user32.IsIconic(cur)
-                    and _hwnd_pid(cur) != own_pid
-                    and not _is_cloaked(cur)
-                ):
-                    ex = user32.GetWindowLongW(cur, gwl_exstyle)
-                    cls_name = _class_name(cur)
-                    if (
-                        not (ex & ws_ex_toolwindow)
-                        and not (ex & ws_ex_noactivate)
-                        and cls_name not in shell_classes
-                        and user32.GetWindowTextLengthW(cur) > 0
-                    ):
-                        r = _RECT()
-                        if user32.GetWindowRect(cur, ctypes.byref(r)) and (r.right - r.left) > 20 and (r.bottom - r.top) > 20:
-                            hwnd = cur
-                            break
-                cur = user32.GetWindow(cur, gw_hwndnext)
-
-        if not hwnd:
-            raise RuntimeError("未检测到活动窗口")
-        rect = _RECT()
-        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-            raise RuntimeError("无法读取活动窗口坐标")
-        return int(rect.left), int(rect.top)
-    raise RuntimeError("当前平台暂不支持读取前台窗口坐标")
+    """读取当前系统活动目标窗口左上角坐标（与执行引擎共用 core.window_locator 逻辑）。"""
+    from core.window_locator import get_target_window_origin
+    return get_target_window_origin(prefer_external_to_pid=os.getpid())
 
 
 def move_cursor_safely(x, y):
