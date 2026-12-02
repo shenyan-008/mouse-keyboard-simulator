@@ -24,19 +24,38 @@ def pytest_sessionfinish(session, exitstatus):
     防止 CPython 3.11 finalize_modules 按字典序无序调用 ~QApplication 导致 macOS arm64 SIGSEGV (139)。
     """
     try:
+        import gc
         from PyQt5 import sip
+        from PyQt5.QtCore import QEvent
         from PyQt5.QtWidgets import QApplication
         if hasattr(sip, "setdestroyonexit"):
             sip.setdestroyonexit(False)
         app = QApplication.instance()
-        if app is not None and hasattr(sip, "transferto"):
+        if app is not None:
             for w in list(app.topLevelWidgets()):
                 try:
+                    if hasattr(w, "global_hotkey_listener") and w.global_hotkey_listener is not None:
+                        w.global_hotkey_listener.stop_listening()
                     w.hide()
-                    sip.transferto(w, None)
+                    w.close()
+                    w.deleteLater()
                 except Exception:
                     pass
-            sip.transferto(app, None)
+            try:
+                for w in list(app.topLevelWidgets()):
+                    app.sendPostedEvents(w, QEvent.DeferredDelete)
+                app.processEvents()
+                gc.collect()
+                app.processEvents()
+            except Exception:
+                pass
+            if hasattr(sip, "transferto"):
+                for w in list(app.topLevelWidgets()):
+                    try:
+                        sip.transferto(w, None)
+                    except Exception:
+                        pass
+                sip.transferto(app, None)
         if "gui.theme_manager" in sys.modules and hasattr(sip, "transferto"):
             tm = getattr(sys.modules["gui.theme_manager"], "theme_manager", None)
             if tm is not None:

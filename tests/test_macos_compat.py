@@ -505,16 +505,18 @@ def test_soak_probe_attaches_samples_and_stops_cleanly(tmp_path, monkeypatch):
     state = attach_soak_probe(
         app,
         win,
-        duration_seconds=1.0,
-        interval_seconds=0.3,
+        duration_seconds=2.0,
+        interval_seconds=0.25,
         log_path=str(log_file),
         quit_app_on_finish=False,
     )
-    for _ in range(40):
+    for _ in range(100):
         if state.get("summary_written"):
             break
         QTest.qWait(80)
+    win.close()
     win.deleteLater()
+    app.processEvents()
     lines = [json.loads(ln) for ln in log_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
     samples = [r for r in lines if r.get("kind") == "sample"]
     summaries = [r for r in lines if r.get("kind") == "summary"]

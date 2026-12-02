@@ -261,6 +261,10 @@ def attach_soak_probe(
                 window.stop_execution()
 
                 def _shutdown():
+                    exec_thread = getattr(engine, "execution_thread", None)
+                    if exec_thread is not None and exec_thread.is_alive():
+                        exec_thread.join(timeout=1.0)
+                    app.processEvents()
                     end_gdi, end_user = _read_win32_gui_handles()
                     end_record = {
                         "kind": "summary",
@@ -315,11 +319,20 @@ def attach_soak_probe(
             pass
 
         try:
-            QTimer.singleShot(
-                35,
-                lambda: [w.close() for w in app.topLevelWidgets() if isinstance(w, QMenu) and w.isVisible()],
-            )
-            window.step_manager.show_context_menu(QPoint(18, 18))
+            is_headless_qpa = os.environ.get("QT_QPA_PLATFORM", "").strip().lower() in ("offscreen", "minimal")
+            if is_headless_qpa:
+                orig_exec = QMenu.exec_
+                QMenu.exec_ = lambda self_menu, *_a: None
+                try:
+                    window.step_manager.show_context_menu(QPoint(18, 18))
+                finally:
+                    QMenu.exec_ = orig_exec
+            else:
+                QTimer.singleShot(
+                    60,
+                    lambda: [w.close() for w in app.topLevelWidgets() if isinstance(w, QMenu) and w.isVisible()],
+                )
+                window.step_manager.show_context_menu(QPoint(18, 18))
             state["context_menu_count"] += 1
         except Exception:
             pass
