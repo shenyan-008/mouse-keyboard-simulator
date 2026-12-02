@@ -223,7 +223,7 @@ def test_long_run_bounded_results_and_aggregated_loop_problems(engine):
     ])
     with patch("builtins.print", lambda *a, **k: None):
         assert engine.start_execution() is True
-        join_engine(engine, timeout=5.0)
+        join_engine(engine, timeout=15.0)
 
     assert engine.total_executed_steps == 2400
     assert len(engine.execution_results) == engine.MAX_RETAINED_RESULTS

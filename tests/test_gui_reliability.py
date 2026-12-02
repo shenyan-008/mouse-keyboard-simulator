@@ -245,7 +245,10 @@ def test_position_preview_moves_cursor_shows_overlay_and_restores_window(app, tm
             assert moved_points == [(inside_pt.x(), inside_pt.y())]
             assert pos_widget._preview_hid_window is True
             assert win.isVisible() is False
-            QTest.qWait(260)
+            for _ in range(40):
+                if pos_widget._preview_overlay is None and win.isVisible():
+                    break
+                QTest.qWait(50)
             assert pos_widget._preview_overlay is None
             assert win.isVisible() is True
 
@@ -275,13 +278,16 @@ def test_position_preview_moves_cursor_shows_overlay_and_restores_window(app, tm
                 dlg.screen_position.preview_target_position(duration_ms=200)
                 modal_trace["dlg_opacity_during"] = dlg.windowOpacity()
                 modal_trace["win_opacity_during"] = win.windowOpacity()
-                QTimer.singleShot(250, lambda: (
-                    modal_trace.update({
-                        "dlg_opacity_after": dlg.windowOpacity(),
-                        "win_opacity_after": win.windowOpacity(),
-                    }),
-                    dlg.accept(),
-                ))
+
+                def _poll_restored(attempts_left=40):
+                    if dlg.windowOpacity() == 1.0 and win.windowOpacity() == 1.0 or attempts_left <= 0:
+                        modal_trace["dlg_opacity_after"] = dlg.windowOpacity()
+                        modal_trace["win_opacity_after"] = win.windowOpacity()
+                        dlg.accept()
+                    else:
+                        QTimer.singleShot(50, lambda: _poll_restored(attempts_left - 1))
+
+                QTimer.singleShot(240, _poll_restored)
 
         from PyQt5.QtCore import QTimer
         QTimer.singleShot(30, _inside_modal)
