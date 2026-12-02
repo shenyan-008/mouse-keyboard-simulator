@@ -322,16 +322,11 @@ def test_gui_lifecycle_zero_leak_and_multiline_error_summary(app, tmp_path):
 
         actions_before = len(sm.findChildren(QAction))
         menus_before = len(sm.findChildren(QMenu))
-        closer = QTimer(win)
-        closer.timeout.connect(lambda: (app.activePopupWidget() and app.activePopupWidget().close()))
-        closer.start(15)
-        try:
+        with patch.object(QMenu, "exec_", lambda self_menu, *_a: None):
             for _ in range(10):
                 sm.show_context_menu(QPoint(8, 8))
-        finally:
-            closer.stop()
-            closer.deleteLater()
-        app.sendPostedEvents(None, QEvent.DeferredDelete)
+        for m in list(sm.findChildren(QMenu)):
+            app.sendPostedEvents(m, QEvent.DeferredDelete)
         app.processEvents()
         assert len(sm.findChildren(QAction)) == actions_before
         assert len(sm.findChildren(QMenu)) == menus_before
@@ -348,7 +343,7 @@ def test_gui_lifecycle_zero_leak_and_multiline_error_summary(app, tmp_path):
             cap.cancelled.emit()
             cap.close()
             assert cap.timer.isActive() is False
-            app.sendPostedEvents(None, QEvent.DeferredDelete)
+            app.sendPostedEvents(cap, QEvent.DeferredDelete)
             app.processEvents()
             with pytest.raises(RuntimeError):
                 cap.timer.isActive()
@@ -360,7 +355,6 @@ def test_gui_lifecycle_zero_leak_and_multiline_error_summary(app, tmp_path):
 
         # 多行循环错误汇总：状态栏仅保留单行摘要，弹窗启用 setDetailedText 并自动 deleteLater
         captured_box = {}
-        orig_exec = QMessageBox.exec_
 
         def _fake_exec(self_box):
             captured_box["text"] = self_box.text()
@@ -370,7 +364,8 @@ def test_gui_lifecycle_zero_leak_and_multiline_error_summary(app, tmp_path):
         with patch.object(QMessageBox, "exec_", _fake_exec):
             long_err = "\n".join([f"第 {i} 组循环异常：模拟窗口丢失" for i in range(1, 25)])
             win.on_execution_error(long_err)
-        app.sendPostedEvents(None, QEvent.DeferredDelete)
+        for mb in list(win.findChildren(QMessageBox)):
+            app.sendPostedEvents(mb, QEvent.DeferredDelete)
         app.processEvents()
         assert "\n" not in win.statusBar().currentMessage()
         assert "第 1 组循环异常" in win.statusBar().currentMessage()
@@ -379,5 +374,3 @@ def test_gui_lifecycle_zero_leak_and_multiline_error_summary(app, tmp_path):
     finally:
         win.close()
         win.deleteLater()
-        app.sendPostedEvents(None, QEvent.DeferredDelete)
-        app.processEvents()

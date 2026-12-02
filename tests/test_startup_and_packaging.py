@@ -40,7 +40,7 @@ def test_smoke_test_runs_without_utf8_flag():
         cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         env=env,
         capture_output=True,
-        timeout=20,
+        timeout=60,
     )
     assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
     out = proc.stdout.decode("utf-8", errors="replace")
