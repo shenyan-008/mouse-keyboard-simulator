@@ -372,3 +372,65 @@ def test_darwin_pyautogui_quartz_doubleclick_hscroll_drag_and_keys(monkeypatch):
         )
         assert ("down", "command") in key_events
         assert ("down", "optionright") in key_events
+
+
+def test_macos_quartz_hotkey_tap_zero_hitoolbox_and_ghost_modifier_cleanup(monkeypatch):
+    """验证 macOS 纯 Quartz 热键监听：修饰键切换、自动连发过滤、超时重连、幽灵修饰键清理及 offscreen 安全跳过。"""
+    from core.global_hotkey_listener import GlobalHotkeyListener
+    from core.macos_hotkey_tap import MacOSQuartzHotkeyListener
+
+    monkeypatch.setattr("sys.platform", "darwin")
+
+    # 1. offscreen 模式安全抛错以便 GlobalHotkeyListener 优雅降级为窗口内 QShortcut
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    gl = GlobalHotkeyListener({"start": "Ctrl+F8", "stop": "F6", "pause": "F7", "emergency_stop": "ESC"})
+    assert gl.start_listening() is False
+
+    # 2. 模拟 Quartz CGEventTap 事件流（完全不导入 HIToolbox / pynput）
+    monkeypatch.setenv("QT_QPA_PLATFORM", "cocoa")
+    reenabled = []
+    hid_flags = {"val": 0x00040000}
+
+    fake_q = SimpleNamespace(
+        kCGEventKeyDown=10,
+        kCGEventKeyUp=11,
+        kCGEventFlagsChanged=12,
+        kCGEventTapDisabledByTimeout=0xFFFFFFFE,
+        kCGEventTapDisabledByUserInput=0xFFFFFFFF,
+        kCGKeyboardEventKeycode="VK",
+        kCGKeyboardEventAutorepeat="REPEAT",
+        kCGEventSourceStateHIDSystemState=1,
+        CGEventGetIntegerValueField=lambda ev, field: ev["vk"] if field == "VK" else ev.get("repeat", 0),
+        CGEventGetFlags=lambda ev: ev.get("flags", 0),
+        CGEventTapEnable=lambda tap, flag: reenabled.append((tap, flag)),
+        CGEventSourceFlagsState=lambda _state: hid_flags["val"],
+    )
+
+    triggered = []
+    gl.shortcut_triggered.connect(triggered.append)
+    tap_listener = MacOSQuartzHotkeyListener(
+        on_press=gl.handle_key_press,
+        on_release=gl.handle_key_release,
+        quartz_mod=fake_q,
+    )
+    tap_listener._tap = "FAKE_TAP"
+    gl.listener = tap_listener
+    gl.is_running = True
+
+    # 按下左 Control (vk=0x3B, mask=0x00040000) + F8 (vk=0x64)，连发第 2 次忽略
+    tap_listener._handle_event(None, 12, {"vk": 0x3B, "flags": 0x00040000}, None)
+    tap_listener._handle_event(None, 10, {"vk": 0x64, "repeat": 0}, None)
+    tap_listener._handle_event(None, 10, {"vk": 0x64, "repeat": 1}, None)
+    tap_listener._handle_event(None, 11, {"vk": 0x64}, None)
+    assert triggered == ["start"]
+
+    # 模拟丢失 Control KeyUp（幽灵修饰键残留），但硬件 HID 标志已归零 -> 按单键 F6 (vk=0x61) 必须正常触发 stop！
+    hid_flags["val"] = 0
+    with patch("core.macos_hotkey_tap.is_darwin_modifier_physically_down", side_effect=lambda tok: bool(hid_flags["val"])):
+        tap_listener._handle_event(None, 10, {"vk": 0x61, "repeat": 0}, None)
+        tap_listener._handle_event(None, 11, {"vk": 0x61}, None)
+    assert triggered == ["start", "stop"]
+
+    # 模拟系统因超时禁用 EventTap -> 自动重新启用
+    tap_listener._handle_event(None, 0xFFFFFFFE, {}, None)
+    assert reenabled == [("FAKE_TAP", True)]

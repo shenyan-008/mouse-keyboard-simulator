@@ -30,6 +30,7 @@ class PositionCaptureWidget(QWidget):
         super().__init__()
         self.setWindowFlags(Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.setWindowOpacity(0.3)
         
         # 获取所有屏幕的联合区域（虚拟桌面）
@@ -144,19 +145,31 @@ class PositionCaptureWidget(QWidget):
         # 绘制文本
         painter.drawText(text_x, text_y, coord_text)
         
+    def _stop_capture_timer(self):
+        if hasattr(self, "timer") and self.timer is not None and self.timer.isActive():
+            self.timer.stop()
+
+    def closeEvent(self, event):
+        self._stop_capture_timer()
+        super().closeEvent(event)
+        self.deleteLater()
+
     def mousePressEvent(self, event):
         """鼠标点击事件"""
         if event.button() == Qt.LeftButton:
+            self._stop_capture_timer()
             global_pos = self.mapToGlobal(event.pos())
             self.position_captured.emit(global_pos.x(), global_pos.y())
             self.close()
         elif event.button() == Qt.RightButton:
+            self._stop_capture_timer()
             self.cancelled.emit()  # 发出取消信号
             self.close()
             
     def keyPressEvent(self, event):
         """键盘事件"""
         if event.key() == Qt.Key_Escape:
+            self._stop_capture_timer()
             self.cancelled.emit()  # 发出取消信号
             self.close()
         super().keyPressEvent(event)
@@ -173,7 +186,7 @@ class ScreenPositionWidget(QWidget):
         self._preview_overlay = None
         self._preview_hid_window = False
         self._evaded_window_states = []
-        self.destroyed.connect(lambda *_: self._close_preview_overlay_only())
+        self.destroyed.connect(lambda *_: (self._cleanup_capture_widget(), self._close_preview_overlay_only()))
         self.init_ui()
         
         # 连接主题变化信号
@@ -455,15 +468,21 @@ class ScreenPositionWidget(QWidget):
         # 设置可取消的超时恢复定时器（防止意外情况）
         self._capture_timeout_timer.start(30000)  # 30秒超时
         
-    def _on_capture_timeout(self):
-        """位置捕获超时：先关闭覆盖窗口，再恢复主窗口。"""
+    def _cleanup_capture_widget(self):
+        """安全停止并销毁位置捕获覆盖窗口，杜绝 20FPS 僵尸定时器与分层表面残留。"""
         if self.capture_widget is not None:
             widget, self.capture_widget = self.capture_widget, None
             try:
+                if hasattr(widget, "_stop_capture_timer"):
+                    widget._stop_capture_timer()
                 widget.close()
                 widget.deleteLater()
             except RuntimeError:
                 pass
+
+    def _on_capture_timeout(self):
+        """位置捕获超时：先关闭覆盖窗口，再恢复主窗口。"""
+        self._cleanup_capture_widget()
         self.restore_main_window()
 
     def on_position_captured(self, x, y):
@@ -474,13 +493,13 @@ class ScreenPositionWidget(QWidget):
         self.current_x = x
         self.current_y = y
         
-        self.capture_widget = None
+        self._cleanup_capture_widget()
         self.restore_main_window()
         
     def on_capture_cancelled(self):
         """位置捕获被取消"""
         self._capture_timeout_timer.stop()
-        self.capture_widget = None
+        self._cleanup_capture_widget()
         self.restore_main_window()
         
     def restore_main_window(self):

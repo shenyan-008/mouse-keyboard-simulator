@@ -1,5 +1,6 @@
 """线程安全的可配置全局快捷键；只负责派发控制动作。"""
 import os
+import sys
 import threading
 from PyQt5.QtCore import QObject, pyqtSignal
 from core.shortcut_manager import (
@@ -72,11 +73,16 @@ class GlobalHotkeyListener(QObject):
         return ("name", name) if name else ("vk", vk) if vk is not None else ("key", str(key))
 
     def _is_modifier_physically_down(self, mod_token):
-        """在 Windows 真实监听态下通过 GetAsyncKeyState 核验修饰键是否仍处于物理按下状态。
+        """在真实监听态下核验修饰键是否仍处于物理按下状态（Windows 用 GetAsyncKeyState，macOS 用 Quartz HID 状态）。
 
         非真实监听态（如单元测试直接调用 handle_key_press）默认返回 True 以保留合成按键行为。
         """
-        if not (os.name == "nt" and self.is_running and self.listener is not None):
+        if not (self.is_running and self.listener is not None):
+            return True
+        if sys.platform == "darwin":
+            from core.macos_hotkey_tap import is_darwin_modifier_physically_down
+            return is_darwin_modifier_physically_down(mod_token)
+        if os.name != "nt":
             return True
         try:
             import ctypes
@@ -154,9 +160,14 @@ class GlobalHotkeyListener(QObject):
         if self.check_health():
             return True
         try:
-            from pynput import keyboard
-            listener = keyboard.Listener(
-                on_press=self.handle_key_press, on_release=self.handle_key_release)
+            if sys.platform == "darwin":
+                from core.macos_hotkey_tap import MacOSQuartzHotkeyListener
+                listener = MacOSQuartzHotkeyListener(
+                    on_press=self.handle_key_press, on_release=self.handle_key_release)
+            else:
+                from pynput import keyboard
+                listener = keyboard.Listener(
+                    on_press=self.handle_key_press, on_release=self.handle_key_release)
             self.listener = listener
             listener.start()
             self.is_running = True

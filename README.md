@@ -95,7 +95,9 @@ scripts\启动程序.bat
 │   ├── config_manager.py        # 配置与多步骤列表管理（防重命名碰撞、JSON 校验、回收站保护）
 │   ├── config_paths.py          # 便携 data/ 目录解析与只复制迁移
 │   ├── config_transaction.py    # 原子替换事务与单文件滚动 .bak 备份
-│   ├── global_hotkey_listener.py# 线程安全全局快捷键监听
+│   ├── global_hotkey_listener.py# 线程安全全局快捷键监听（含幽灵修饰键自动清理）
+│   ├── macos_hotkey_tap.py      # macOS 纯 Quartz 硬件键码热键监听（零 HIToolbox 接触）
+│   ├── platform_macos.py        # macOS 废纸篓、剪贴板、窗口坐标与辅助功能权限适配
 │   ├── shortcut_manager.py      # 快捷键规范化与步骤冲突检测
 │   ├── shortcut_store.py        # 快捷键专用安全存储
 │   ├── input_interval.py        # 固定/随机输入间隔计算

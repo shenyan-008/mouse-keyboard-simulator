@@ -181,7 +181,10 @@ class TextTabMixin:
             close_button = QPushButton("关闭")
             close_button.clicked.connect(dialog.accept)
             layout.addWidget(close_button)
-            dialog.exec_()
+            try:
+                dialog.exec_()
+            finally:
+                dialog.deleteLater()
         except Exception as e:
             QMessageBox.warning(self, "预览失败", f"生成预览时出错：{e}")
 

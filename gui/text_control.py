@@ -406,7 +406,10 @@ class TextControlWidget(QWidget):
             close_button.clicked.connect(dialog.accept)
             layout.addWidget(close_button)
             
-            dialog.exec_()
+            try:
+                dialog.exec_()
+            finally:
+                dialog.deleteLater()
             
         except Exception as e:
             print(f"预览生成错误: {e}")
@@ -837,7 +840,10 @@ class TextControlWidget(QWidget):
             close_button.clicked.connect(dialog.accept)
             layout.addWidget(close_button)
             
-            dialog.exec_()
+            try:
+                dialog.exec_()
+            finally:
+                dialog.deleteLater()
             
         except Exception as e:
             print(f"预览随机文本错误: {e}")

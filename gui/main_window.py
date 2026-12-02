@@ -515,8 +515,26 @@ class MainWindow(QMainWindow):
         self.control_panel.stop_countdown()
         self.control_panel.hide_next_operation()
         self.step_manager.clear_execution_highlight()
-        self.statusBar().showMessage(f"执行错误: {error_message}")
-        QMessageBox.critical(self, "执行错误", f"执行过程中发生错误:\n{error_message}")
+        text = str(error_message or "")
+        lines = text.splitlines()
+        first_line = lines[0] if lines else "未知错误"
+        self.statusBar().showMessage(f"执行错误: {first_line[:140]}")
+        msg_box = QMessageBox(self)
+        try:
+            msg_box.setIcon(QMessageBox.Critical)
+            msg_box.setWindowTitle("执行错误")
+            if len(lines) > 10 or len(text) > 500:
+                preview_lines = "\n".join(lines[:10])
+                msg_box.setText(
+                    f"执行过程中发生错误:\n{preview_lines}\n\n"
+                    "（问题条目较多，可点击下方「显示详细信息」滚动查看完整汇总）"
+                )
+                msg_box.setDetailedText(text)
+            else:
+                msg_box.setText(f"执行过程中发生错误:\n{text}")
+            msg_box.exec_()
+        finally:
+            msg_box.deleteLater()
 
     def on_step_started(self, step_index, step_data):
         step_number = step_index + 1

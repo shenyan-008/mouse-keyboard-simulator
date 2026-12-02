@@ -155,6 +155,8 @@ def main(argv=None):
         "pynput._util.darwin_vks",
         "--hidden-import",
         "pyautogui._pyautogui_osx",
+        "--hidden-import",
+        "Quartz",
         "--distpath",
         str(pyi_dist),
         "--workpath",

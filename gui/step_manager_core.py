@@ -34,6 +34,7 @@ class StepManagerWidget(StepManagerStylesMixin, StepManagerListsMixin, QWidget):
         self._steps_have_been_modified = False
         from PyQt5.QtWidgets import QUndoStack
         self.undo_stack = QUndoStack(self)
+        self.undo_stack.setUndoLimit(100)
         self._restoring_snapshot = False
         self._drag_snapshot = None
         self._suspend_config_writes = False
@@ -163,56 +164,60 @@ class StepManagerWidget(StepManagerStylesMixin, StepManagerListsMixin, QWidget):
         item = self.step_list.itemAt(position)
         selected_items = self.step_list.selectedItems()
         menu = QMenu(self)
-        add_action = QAction("新增步骤", self)
-        add_action.triggered.connect(self.add_new_step)
-        menu.addAction(add_action)
-        if self._clipboard_steps:
-            paste_action = QAction(f"粘贴 ({len(self._clipboard_steps)} 个步骤)", self)
-            paste_action.triggered.connect(self.paste_steps)
-            menu.addAction(paste_action)
-        if item:
-            menu.addSeparator()
-            insert_action = QAction("在此处插入步骤", self)
-            insert_action.triggered.connect(lambda: self.insert_new_step_at_current())
-            menu.addAction(insert_action)
-            edit_action = QAction("编辑", self)
-            edit_action.triggered.connect(self.edit_step)
-            menu.addAction(edit_action)
-            menu.addSeparator()
-            if len(selected_items) > 1:
-                enabled_count = sum(1 for item in selected_items if isinstance(item, StepItem) and item.step_data.get("enabled", True))
-                disabled_count = len(selected_items) - enabled_count
-                if disabled_count > 0:
-                    menu.addAction(f"启用选中的步骤 ({disabled_count}个已禁用)", lambda: self.toggle_steps_enabled(True))
-                if enabled_count > 0:
-                    menu.addAction(f"禁用选中的步骤 ({enabled_count}个已启用)", lambda: self.toggle_steps_enabled(False))
-            else:
-                current_item = self.step_list.currentItem()
-                if isinstance(current_item, StepItem):
-                    is_enabled = current_item.step_data.get("enabled", True)
-                    label = "禁用此步骤" if is_enabled else "启用此步骤"
-                    menu.addAction(label, lambda: self.toggle_step_enabled(current_item, not is_enabled))
-            menu.addSeparator()
-            if len(selected_items) > 1:
-                menu.addAction(f"复制选中的 {len(selected_items)} 个步骤", self.copy_selected_steps)
-            else:
-                menu.addAction("复制一份", self.duplicate_step)
-                menu.addAction("复制到剪贴板", self.copy_selected_steps)
-            menu.addSeparator()
-            move_up_action = QAction("上移", self)
-            move_up_action.triggered.connect(self.move_step_up)
-            move_up_action.setEnabled(self.step_list.currentRow() > 0 and len(selected_items) == 1)
-            menu.addAction(move_up_action)
-            move_down_action = QAction("下移", self)
-            move_down_action.triggered.connect(self.move_step_down)
-            move_down_action.setEnabled(self.step_list.currentRow() < self.step_list.count() - 1 and len(selected_items) == 1)
-            menu.addAction(move_down_action)
-            menu.addSeparator()
-            if len(selected_items) > 1:
-                menu.addAction(f"删除选中的 {len(selected_items)} 个步骤", self.delete_selected_steps)
-            else:
-                menu.addAction("删除", self.delete_step)
-        menu.exec_(self.step_list.mapToGlobal(position))
+        try:
+            add_action = QAction("新增步骤", menu)
+            add_action.triggered.connect(self.add_new_step)
+            menu.addAction(add_action)
+            if self._clipboard_steps:
+                paste_action = QAction(f"粘贴 ({len(self._clipboard_steps)} 个步骤)", menu)
+                paste_action.triggered.connect(self.paste_steps)
+                menu.addAction(paste_action)
+            if item:
+                menu.addSeparator()
+                insert_action = QAction("在此处插入步骤", menu)
+                insert_action.triggered.connect(lambda: self.insert_new_step_at_current())
+                menu.addAction(insert_action)
+                edit_action = QAction("编辑", menu)
+                edit_action.triggered.connect(self.edit_step)
+                menu.addAction(edit_action)
+                menu.addSeparator()
+                if len(selected_items) > 1:
+                    enabled_count = sum(1 for item in selected_items if isinstance(item, StepItem) and item.step_data.get("enabled", True))
+                    disabled_count = len(selected_items) - enabled_count
+                    if disabled_count > 0:
+                        menu.addAction(f"启用选中的步骤 ({disabled_count}个已禁用)", lambda: self.toggle_steps_enabled(True))
+                    if enabled_count > 0:
+                        menu.addAction(f"禁用选中的步骤 ({enabled_count}个已启用)", lambda: self.toggle_steps_enabled(False))
+                else:
+                    current_item = self.step_list.currentItem()
+                    if isinstance(current_item, StepItem):
+                        is_enabled = current_item.step_data.get("enabled", True)
+                        label = "禁用此步骤" if is_enabled else "启用此步骤"
+                        menu.addAction(label, lambda: self.toggle_step_enabled(current_item, not is_enabled))
+                menu.addSeparator()
+                if len(selected_items) > 1:
+                    menu.addAction(f"复制选中的 {len(selected_items)} 个步骤", self.copy_selected_steps)
+                else:
+                    menu.addAction("复制一份", self.duplicate_step)
+                    menu.addAction("复制到剪贴板", self.copy_selected_steps)
+                menu.addSeparator()
+                move_up_action = QAction("上移", menu)
+                move_up_action.triggered.connect(self.move_step_up)
+                move_up_action.setEnabled(self.step_list.currentRow() > 0 and len(selected_items) == 1)
+                menu.addAction(move_up_action)
+                move_down_action = QAction("下移", menu)
+                move_down_action.triggered.connect(self.move_step_down)
+                move_down_action.setEnabled(self.step_list.currentRow() < self.step_list.count() - 1 and len(selected_items) == 1)
+                menu.addAction(move_down_action)
+                menu.addSeparator()
+                if len(selected_items) > 1:
+                    menu.addAction(f"删除选中的 {len(selected_items)} 个步骤", self.delete_selected_steps)
+                else:
+                    menu.addAction("删除", self.delete_step)
+            menu.exec_(self.step_list.mapToGlobal(position))
+        finally:
+            menu.close()
+            menu.deleteLater()
 
     def add_step(self, step_data):
         before = self.get_all_steps()
@@ -278,10 +283,13 @@ class StepManagerWidget(StepManagerStylesMixin, StepManagerListsMixin, QWidget):
         if not isinstance(current_item, StepItem):
             return
         dialog = StepEditorDialog(current_item.get_step_data(), parent=self)
-        if dialog.exec_() == QDialog.Accepted:
-            before = self.get_all_steps()
-            current_item.set_step_data(dialog.get_step_data())
-            self._record_step_change(before); self.on_step_selected(current_item, None)
+        try:
+            if dialog.exec_() == QDialog.Accepted:
+                before = self.get_all_steps()
+                current_item.set_step_data(dialog.get_step_data())
+                self._record_step_change(before); self.on_step_selected(current_item, None)
+        finally:
+            dialog.deleteLater()
 
     def duplicate_step(self):
         current_item = self.step_list.currentItem()
@@ -318,9 +326,12 @@ class StepManagerWidget(StepManagerStylesMixin, StepManagerListsMixin, QWidget):
 
         from gui.batch_edit_dialog import BatchEditDialog
         dialog = BatchEditDialog(len(targets), scope_text=scope_text, parent=self)
-        if dialog.exec_() != QDialog.Accepted:
-            return
-        patch = dialog.get_patch()
+        try:
+            if dialog.exec_() != QDialog.Accepted:
+                return
+            patch = dialog.get_patch()
+        finally:
+            dialog.deleteLater()
         if not patch:
             return
         self.apply_batch_patch(targets, patch)
@@ -411,6 +422,7 @@ class StepManagerWidget(StepManagerStylesMixin, StepManagerListsMixin, QWidget):
             return "save" if message_box.clickedButton() is save_button else "dont_save"
         finally:
             self._active_unsaved_dialog = None
+            message_box.deleteLater()
 
     def resolve_unsaved_changes_before_leaving(self):
         """按用户选择保存或丢弃，但不阻止之后的原始点击。"""

@@ -42,12 +42,17 @@ class PositionPreviewOverlay(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.setGeometry(
             self.target_x - self.half_w,
             self.target_y - self.half_h,
             self.half_w * 2,
             self.half_h * 2,
         )
+
+    def closeEvent(self, event):
+        super().closeEvent(event)
+        self.deleteLater()
 
     def showEvent(self, event):
         super().showEvent(event)

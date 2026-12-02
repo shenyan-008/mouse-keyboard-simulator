@@ -300,3 +300,78 @@ def test_position_preview_moves_cursor_shows_overlay_and_restores_window(app, tm
     finally:
         win.close()
         win.deleteLater()
+
+
+def test_gui_lifecycle_zero_leak_and_multiline_error_summary(app, tmp_path):
+    """验证右键菜单不泄漏 QMenu/QAction、位置捕获关闭后无僵尸定时器、撤销栈有界且长错误汇总可滚动。"""
+    from PyQt5.QtCore import QEvent, QPoint, QTimer
+    from PyQt5.QtTest import QTest
+    from PyQt5.QtWidgets import QAction, QMenu, QMessageBox
+    from gui.screen_position import PositionCaptureWidget
+
+    win = _make_window(tmp_path)
+    try:
+        sm = win.step_manager
+        assert sm.undo_stack.undoLimit() == 100
+
+        sm.load_steps([
+            {"type": "mouse", "action": "左键单击", "x": 100, "y": 100, "description": "步骤1", "enabled": True},
+        ])
+        sm.step_list.setCurrentRow(0)
+        app.processEvents()
+
+        actions_before = len(sm.findChildren(QAction))
+        menus_before = len(sm.findChildren(QMenu))
+        for _ in range(10):
+            QTimer.singleShot(5, lambda: (app.activePopupWidget() and app.activePopupWidget().close()))
+            sm.show_context_menu(QPoint(8, 8))
+        app.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
+        assert len(sm.findChildren(QAction)) == actions_before
+        assert len(sm.findChildren(QMenu)) == menus_before
+
+        # 位置捕获关闭后 50ms 定时器必须立即停表
+        spw = sm.step_detail_panel.screen_position
+        ticks = []
+        orig_update = PositionCaptureWidget.update_mouse_position
+        PositionCaptureWidget.update_mouse_position = lambda self_cap: (ticks.append(1), orig_update(self_cap))
+        try:
+            spw.start_position_capture()
+            cap = spw.capture_widget
+            assert cap is not None and cap.timer.isActive()
+            cap.cancelled.emit()
+            cap.close()
+            assert cap.timer.isActive() is False
+            app.sendPostedEvents(None, QEvent.DeferredDelete)
+            app.processEvents()
+            with pytest.raises(RuntimeError):
+                cap.timer.isActive()
+            ticks.clear()
+            QTest.qWait(120)
+            assert ticks == []
+        finally:
+            PositionCaptureWidget.update_mouse_position = orig_update
+
+        # 多行循环错误汇总：状态栏仅保留单行摘要，弹窗启用 setDetailedText 并自动 deleteLater
+        captured_box = {}
+        orig_exec = QMessageBox.exec_
+
+        def _fake_exec(self_box):
+            captured_box["text"] = self_box.text()
+            captured_box["detailed"] = self_box.detailedText()
+            return QMessageBox.Ok
+
+        with patch.object(QMessageBox, "exec_", _fake_exec):
+            long_err = "\n".join([f"第 {i} 组循环异常：模拟窗口丢失" for i in range(1, 25)])
+            win.on_execution_error(long_err)
+        app.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
+        assert "\n" not in win.statusBar().currentMessage()
+        assert "第 1 组循环异常" in win.statusBar().currentMessage()
+        assert captured_box["detailed"] == long_err
+        assert "显示详细信息" in captured_box["text"]
+    finally:
+        win.close()
+        win.deleteLater()
+        app.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
