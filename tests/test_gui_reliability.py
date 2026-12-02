@@ -322,9 +322,15 @@ def test_gui_lifecycle_zero_leak_and_multiline_error_summary(app, tmp_path):
 
         actions_before = len(sm.findChildren(QAction))
         menus_before = len(sm.findChildren(QMenu))
-        for _ in range(10):
-            QTimer.singleShot(5, lambda: (app.activePopupWidget() and app.activePopupWidget().close()))
-            sm.show_context_menu(QPoint(8, 8))
+        closer = QTimer(win)
+        closer.timeout.connect(lambda: (app.activePopupWidget() and app.activePopupWidget().close()))
+        closer.start(15)
+        try:
+            for _ in range(10):
+                sm.show_context_menu(QPoint(8, 8))
+        finally:
+            closer.stop()
+            closer.deleteLater()
         app.sendPostedEvents(None, QEvent.DeferredDelete)
         app.processEvents()
         assert len(sm.findChildren(QAction)) == actions_before

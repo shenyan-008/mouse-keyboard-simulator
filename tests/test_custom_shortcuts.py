@@ -256,8 +256,11 @@ def test_other_list_is_warned_without_blocking_save(window):
 def test_editor_remains_open_on_bad_mapping_and_keeps_stop(window, app):
     window.automation_engine.is_running = True
     checked = []
-    def inspect():
+    def inspect(attempts_left=30):
         dialog = window._shortcut_dialog
+        if (dialog is None or not dialog.isVisible()) and attempts_left > 0:
+            QTimer.singleShot(25, lambda: inspect(attempts_left - 1))
+            return
         dialog.edits["stop"].setKeySequence(QKeySequence("F5"))
         dialog.save()
         checked.append(dialog.isVisible())
@@ -267,7 +270,7 @@ def test_editor_remains_open_on_bad_mapping_and_keeps_stop(window, app):
         window.global_hotkey_listener.handle_key_release(key("f6"))
         checked.append("stop" in events)
         dialog.reject()
-    QTimer.singleShot(60, inspect)
+    QTimer.singleShot(30, inspect)
     window.configure_shortcuts()
     assert checked == [True, True]
     assert window.global_hotkey_listener.events_enabled()

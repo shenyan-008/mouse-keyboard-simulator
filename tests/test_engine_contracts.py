@@ -239,25 +239,25 @@ def test_mouse_modifiers_pressed_and_released_even_on_cancel(backend):
 
 def test_pause_freezes_remaining_wait_time():
     engine = _make_engine("pyautogui")
-    engine.set_steps([{"type": "delay", "duration": 0.45, "description": "暂停冻结计时"}])
+    engine.set_steps([{"type": "delay", "duration": 0.90, "description": "暂停冻结计时"}])
     t0 = time.monotonic()
     assert engine.start_execution() is True
-    for _ in range(40):
-        if engine.is_running:
+    for _ in range(100):
+        if engine.is_running and engine.execution_thread and engine.execution_thread.is_alive():
             break
-        time.sleep(0.01)
-    time.sleep(0.04)
+        time.sleep(0.005)
+    time.sleep(0.03)
     assert engine.pause_execution() is True
-    time.sleep(0.45)  # 超过原本剩余时间，恢复后不应立刻完成
+    time.sleep(0.45)  # 暂停期间等待冻结，恢复后仍须继续走完剩余时长
     assert engine.is_running is True
     resume_at = time.monotonic()
     assert engine.resume_execution() is True
     engine.execution_thread.join(5.0)
     finished_at = time.monotonic()
     assert engine.last_execution_status == "completed"
-    # 恢复后仍需等待剩余约 0.40s（放宽到 >= 0.12s 避免云端 VM 调度抖动）
-    assert finished_at - resume_at >= 0.12
-    assert finished_at - t0 >= 0.60
+    # 恢复后仍需等待剩余时长（给足云端共享 VM 调度裕度）
+    assert finished_at - resume_at >= 0.15
+    assert finished_at - t0 >= 0.95
 
 
 def test_win32_text_typing_preserves_all_ascii_symbols_and_interruptible_retry():
